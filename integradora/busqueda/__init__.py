@@ -1,0 +1,32 @@
+"""Algoritmos de búsqueda y su registro.
+
+Todos comparten la firma ``funcion(espacio, inicio, objetivo, registrar=True)`` y
+devuelven un ``ResultadoBusqueda``. ``ALGORITMOS`` es el único lugar donde la
+interfaz y la comparativa los descubren: añadir un algoritmo es registrarlo aquí.
+
+Los módulos de los algoritmos importan de ``espacio`` y ``resultado``, nunca de
+este paquete, para no crear ciclos de importación.
+"""
+from dataclasses import dataclass
+from typing import Callable
+
+from integradora.busqueda.bfs import bfs
+from integradora.busqueda.resultado import ResultadoBusqueda
+
+
+@dataclass(frozen=True)
+class Algoritmo:
+    """Un algoritmo de búsqueda registrado.
+
+    ``requiere_heuristica`` indica si necesita h(n) (Greedy y A*) y, por tanto,
+    solo se puede ejecutar si el espacio la tiene para el objetivo.
+    """
+
+    nombre: str
+    funcion: Callable[..., ResultadoBusqueda]
+    requiere_heuristica: bool
+
+
+ALGORITMOS: dict[str, Algoritmo] = {
+    "BFS": Algoritmo("BFS", bfs, False),
+}
