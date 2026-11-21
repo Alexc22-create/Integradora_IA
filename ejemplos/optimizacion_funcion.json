@@ -1,0 +1,9 @@
+{
+  "tipo": "optimizacion",
+  "objetivo": "max",
+  "funcion_objetivo": "-(x - 3)**2 - (y + 1)**2 + 10",
+  "variables": {"x": {"min": -10, "max": 10}, "y": [-10, 10]},
+  "restricciones": ["x + y <= 4"],
+  "parametros": {"poblacion": 60, "generaciones": 120, "prob_cruce": 0.8,
+                 "prob_mutacion": 0.1, "elitismo": 2, "semilla": 42}
+}
