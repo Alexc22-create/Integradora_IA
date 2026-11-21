@@ -14,6 +14,8 @@ from integradora.busqueda.resultado import pasos_a_dataframe
 from integradora.datos.cargador import cargar_ejemplo
 from integradora.datos.modelos import ProblemaGrafo, ProblemaLaberinto
 from tests.referencia_clase import bfs_clase
+from tests.utiles import espacio_de_ejemplo as _espacio
+from tests.utiles import espacio_grafo as _espacio_grafo
 
 EJEMPLOS = Path(__file__).resolve().parent.parent / "ejemplos"
 
@@ -28,21 +30,6 @@ COLUMNAS_BFS = [
 ]
 NOTA_COSTOS = "BFS minimiza pasos, no costo"
 NOTA_SIN_RUTA = "No existe ruta del inicio al objetivo"
-
-
-def _espacio(ejemplo: str):
-    return crear_espacio(cargar_ejemplo(ejemplo).problema)
-
-
-def _espacio_grafo(adyacencia: dict[str, list[str]]):
-    """Espacio de un grafo dirigido sin costos, a partir de listas de vecinos."""
-    problema = ProblemaGrafo(
-        adyacencia={n: {v: 1.0 for v in vecinos} for n, vecinos in adyacencia.items()},
-        dirigido=True,
-        ponderado=False,
-        tipo="grafo",
-    )
-    return crear_espacio(problema)
 
 
 def test_golden_grafo_clase():

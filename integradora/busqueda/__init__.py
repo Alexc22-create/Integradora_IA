@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from integradora.busqueda.bfs import bfs
+from integradora.busqueda.dfs import dfs
 from integradora.busqueda.resultado import ResultadoBusqueda
 
 
@@ -29,4 +30,5 @@ class Algoritmo:
 
 ALGORITMOS: dict[str, Algoritmo] = {
     "BFS": Algoritmo("BFS", bfs, False),
+    "DFS": Algoritmo("DFS", dfs, False),
 }

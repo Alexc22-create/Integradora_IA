@@ -8,6 +8,10 @@ sale en ese momento, sin expandirlo (por eso esa fila no tiene vecinos,
 agregados ni fila después). Solo se omite lo que no entra en la tabla (el
 orden de visita, el padre de cada nodo y la reconstrucción de la ruta).
 
+``dfs_clase`` hace lo mismo con la función ``dfs`` de ``semana_6_clase_2_dfs.py``
+(Semana 6, clase 2), que sigue las mismas reglas con una pila LIFO en lugar de
+una fila.
+
 Este módulo no importa el notebook ni la aplicación: así las pruebas comparan
 la aplicación contra el código de clase y no contra sí misma.
 """
@@ -75,6 +79,67 @@ def bfs_clase(inicio: str, objetivo: str, grafo: dict[str, list[str]]) -> list[d
                 "Vecinos": _texto(vecinos),
                 "Agregados": _texto(agregados),
                 "Frontera después": _texto(fila),
+            }
+        )
+
+    return filas
+
+
+def dfs_clase(inicio: str, objetivo: str, grafo: dict[str, list[str]]) -> list[dict]:
+    """Filas de la tabla de iteraciones del ``dfs`` de clase.
+
+    Tiene las mismas llaves y el mismo formato que ``bfs_clase``; la frontera es
+    la pila, de la base a la cima (``[C, B]``: sale primero ``B``). En la fila del
+    objetivo solo están ``Frontera antes`` y ``Nodo actual``; las demás valen
+    ``None`` porque el notebook sale antes de imprimirlas.
+    """
+    filas = []
+
+    # PILA LIFO guarda los nodos pendientes de explorar
+    pila = [inicio]
+
+    # VISITADOS: un nodo se marca como visitado cuando entra a la pila
+    visitados = {inicio}
+
+    while len(pila) > 0:
+        # "Pila antes de extraer"
+        frontera_antes = _texto(pila)
+
+        # EXTRAER EL ÚLTIMO NODO: DFS usa pop() porque trabaja como pila LIFO
+        actual = pila.pop()
+
+        # COMPROBAR OBJETIVO: el notebook sale sin expandirlo
+        if actual == objetivo:
+            filas.append(
+                {
+                    "Frontera antes": frontera_antes,
+                    "Nodo actual": actual,
+                    "Vecinos": None,
+                    "Agregados": None,
+                    "Frontera después": None,
+                }
+            )
+            break
+
+        # OBTENER VECINOS
+        vecinos = grafo[actual]
+        agregados = []
+
+        # AGREGAR VECINOS A LA PILA
+        # reversed(): [B, C] -> se agrega C y luego B, así B queda arriba y sale primero
+        for vecino in reversed(vecinos):
+            if vecino not in visitados:
+                visitados.add(vecino)
+                pila.append(vecino)
+                agregados.append(vecino)
+
+        filas.append(
+            {
+                "Frontera antes": frontera_antes,
+                "Nodo actual": actual,
+                "Vecinos": _texto(vecinos),
+                "Agregados": _texto(agregados),
+                "Frontera después": _texto(pila),
             }
         )
 

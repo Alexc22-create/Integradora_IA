@@ -127,6 +127,12 @@ def test_columnas_de_bfs():
     assert list(df.columns) == COLUMNAS_BFS
 
 
+def test_dfs_tiene_las_mismas_columnas_que_bfs():
+    assert COLUMNAS_POR_ALGORITMO["DFS"] == COLUMNAS_BFS
+    # Cada algoritmo tiene su propia lista: cambiar la de uno no cambia la del otro.
+    assert COLUMNAS_POR_ALGORITMO["DFS"] is not COLUMNAS_POR_ALGORITMO["BFS"]
+
+
 def test_formato_de_la_tabla_en_grafo():
     esp = _espacio("grafo_lista.json")
     paso = Paso(

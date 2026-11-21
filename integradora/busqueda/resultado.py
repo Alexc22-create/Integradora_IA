@@ -67,6 +67,7 @@ _COLUMNAS_BASE = [
 # cualquier otro nombre se lee de ``Paso.extra`` con ese mismo nombre como clave.
 COLUMNAS_POR_ALGORITMO: dict[str, list[str]] = {
     "BFS": list(_COLUMNAS_BASE),
+    "DFS": list(_COLUMNAS_BASE),
 }
 
 # Columna de la tabla -> campo de ``Paso`` del que se lee.
