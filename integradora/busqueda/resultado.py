@@ -3,6 +3,11 @@
 Los algoritmos llenan ``Paso`` y ``ResultadoBusqueda`` con estados "en crudo";
 ``pasos_a_dataframe`` es el único lugar que los convierte en el texto de la
 tabla que muestra la interfaz.
+
+También viven aquí las piezas que comparten todos los algoritmos y que no
+dependen de cómo recorre cada uno la frontera: el costo de una ruta, la
+validación de inicio y objetivo, el resultado de una búsqueda que no llega a
+empezar y la reconstrucción de la ruta a partir de los padres.
 """
 from dataclasses import dataclass, field
 
@@ -45,19 +50,23 @@ class ResultadoBusqueda:
     notas: list[str] = field(default_factory=list)
 
 
+# Columnas de BFS (y de DFS, que son las mismas: diseño §6.3); los demás algoritmos
+# parten de estas y añaden las suyas.
+_COLUMNAS_BASE = [
+    "Iteración",
+    "Frontera antes",
+    "Nodo actual",
+    "Vecinos",
+    "Agregados",
+    "Frontera después",
+    "Visitados",
+]
+
 # Columnas de la tabla de cada algoritmo, en orden. Cada tarea de algoritmo añade
 # la suya. Un nombre que está en ``_CAMPOS_PASO`` se lee del campo del ``Paso``;
 # cualquier otro nombre se lee de ``Paso.extra`` con ese mismo nombre como clave.
 COLUMNAS_POR_ALGORITMO: dict[str, list[str]] = {
-    "BFS": [
-        "Iteración",
-        "Frontera antes",
-        "Nodo actual",
-        "Vecinos",
-        "Agregados",
-        "Frontera después",
-        "Visitados",
-    ],
+    "BFS": list(_COLUMNAS_BASE),
 }
 
 # Columna de la tabla -> campo de ``Paso`` del que se lee.
@@ -86,6 +95,71 @@ def costo_de_ruta(espacio: EspacioBusqueda, ruta: list[Estado]) -> float:
             )
         total += costo
     return total
+
+
+# Nota de todo algoritmo que agota la frontera sin llegar al objetivo.
+NOTA_SIN_RUTA = "No existe ruta del inicio al objetivo"
+
+
+def describir_estado(estado: object) -> str:
+    """Texto de ``estado`` para un mensaje; no falla con ningún valor.
+
+    Una cadena se muestra tal cual y cualquier otro valor con ``repr``: un dato que
+    no es un estado (``None``, un diccionario, una tupla de tres números) se ve
+    como lo que es, sin pasar por ``espacio.nombre``, que solo entiende estados.
+    """
+    return estado if isinstance(estado, str) else repr(estado)
+
+
+def problemas_de_entrada(espacio: EspacioBusqueda, inicio: Estado, objetivo: Estado) -> list[str]:
+    """Una nota por cada extremo (inicio u objetivo) que no es un estado del espacio.
+
+    Un nodo que no existe, una pared del laberinto o una celda fuera de la matriz
+    no son estados. Si ambos extremos son válidos devuelve una lista vacía.
+    """
+    estados = espacio.estados()
+    return [
+        f"El {rol} {describir_estado(estado)} no es un estado del problema "
+        "(no existe o está bloqueado)."
+        for rol, estado in (("inicio", inicio), ("objetivo", objetivo))
+        if estado not in estados
+    ]
+
+
+def resultado_entrada_invalida(
+    algoritmo: str, notas: list[str], problemas: list[str]
+) -> ResultadoBusqueda:
+    """Resultado de una búsqueda que no llega a empezar porque inicio u objetivo no valen.
+
+    No se encuentra nada y no se expande ni se genera nada; ``notas`` (las propias
+    del algoritmo) van antes que los ``problemas`` de ``problemas_de_entrada``.
+    """
+    return ResultadoBusqueda(
+        algoritmo=algoritmo,
+        encontrada=False,
+        ruta=None,
+        costo=None,
+        orden_expansion=[],
+        pasos=[],
+        expansiones=0,
+        generados=0,
+        notas=notas + problemas,
+    )
+
+
+def reconstruir_ruta(padre: dict[Estado, Estado | None], objetivo: Estado) -> list[Estado]:
+    """Ruta del inicio al objetivo, siguiendo los padres desde el objetivo.
+
+    ``padre`` da, de cada nodo alcanzado, el nodo desde el que se llegó a él; el
+    del inicio es ``None``.
+    """
+    ruta: list[Estado] = []
+    nodo: Estado | None = objetivo
+    while nodo is not None:
+        ruta.append(nodo)
+        nodo = padre[nodo]
+    ruta.reverse()
+    return ruta
 
 
 def _es_celda(valor: object) -> bool:

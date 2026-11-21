@@ -15,11 +15,18 @@ BFS ignora los costos al buscar: minimiza el número de pasos, no el costo.
 from collections import deque
 
 from integradora.busqueda.espacio import EspacioBusqueda, Estado
-from integradora.busqueda.resultado import Paso, ResultadoBusqueda, costo_de_ruta
+from integradora.busqueda.resultado import (
+    NOTA_SIN_RUTA,
+    Paso,
+    ResultadoBusqueda,
+    costo_de_ruta,
+    problemas_de_entrada,
+    reconstruir_ruta,
+    resultado_entrada_invalida,
+)
 
 NOMBRE = "BFS"
 NOTA_COSTOS = "BFS minimiza pasos, no costo"
-NOTA_SIN_RUTA = "No existe ruta del inicio al objetivo"
 
 
 def bfs(
@@ -37,19 +44,9 @@ def bfs(
     """
     notas = [NOTA_COSTOS] if espacio.ponderado else []
 
-    problemas = _problemas_de_entrada(espacio, inicio, objetivo)
+    problemas = problemas_de_entrada(espacio, inicio, objetivo)
     if problemas:
-        return ResultadoBusqueda(
-            algoritmo=NOMBRE,
-            encontrada=False,
-            ruta=None,
-            costo=None,
-            orden_expansion=[],
-            pasos=[],
-            expansiones=0,
-            generados=0,
-            notas=notas + problemas,
-        )
+        return resultado_entrada_invalida(NOMBRE, notas, problemas)
 
     # Agregamos el nodo inicial a la fila
     fila = deque([inicio])
@@ -103,7 +100,7 @@ def bfs(
         iteracion += 1
 
     if encontrada:
-        ruta = _reconstruir_ruta(padre, objetivo)
+        ruta = reconstruir_ruta(padre, objetivo)
         costo = costo_de_ruta(espacio, ruta)
     else:
         ruta, costo = None, None
@@ -120,33 +117,3 @@ def bfs(
         generados=generados,
         notas=notas,
     )
-
-
-def _reconstruir_ruta(padre: dict[Estado, Estado | None], objetivo: Estado) -> list[Estado]:
-    """Ruta del inicio al objetivo, siguiendo los padres desde el objetivo."""
-    ruta: list[Estado] = []
-    nodo: Estado | None = objetivo
-    while nodo is not None:
-        ruta.append(nodo)
-        nodo = padre[nodo]
-    ruta.reverse()
-    return ruta
-
-
-def _problemas_de_entrada(espacio: EspacioBusqueda, inicio: Estado, objetivo: Estado) -> list[str]:
-    """Una nota por cada extremo que no es un estado del espacio."""
-    estados = espacio.estados()
-    return [
-        f"El {rol} {_describir(espacio, estado)} no es un estado del problema "
-        "(no existe o está bloqueado)."
-        for rol, estado in (("inicio", inicio), ("objetivo", objetivo))
-        if estado not in estados
-    ]
-
-
-def _describir(espacio: EspacioBusqueda, estado: object) -> str:
-    """Texto de ``estado`` para un mensaje, sin fallar con un valor que no sea un estado."""
-    try:
-        return espacio.nombre(estado)
-    except (TypeError, IndexError):
-        return repr(estado)

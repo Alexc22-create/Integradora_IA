@@ -4,10 +4,15 @@ import pytest
 from integradora.busqueda.espacio import crear_espacio
 from integradora.busqueda.resultado import (
     COLUMNAS_POR_ALGORITMO,
+    NOTA_SIN_RUTA,
     Paso,
     ResultadoBusqueda,
     costo_de_ruta,
+    describir_estado,
     pasos_a_dataframe,
+    problemas_de_entrada,
+    reconstruir_ruta,
+    resultado_entrada_invalida,
 )
 from integradora.datos.cargador import cargar_ejemplo
 
@@ -251,3 +256,102 @@ def test_valores_por_defecto_de_los_dataclasses():
     assert res.notas == []
     res.notas.append("nota")
     assert _resultado([]).notas == []
+
+
+# --- helpers compartidos por los algoritmos ---
+
+
+def test_nota_de_ruta_inexistente():
+    assert NOTA_SIN_RUTA == "No existe ruta del inicio al objetivo"
+
+
+@pytest.mark.parametrize(
+    "valor, texto",
+    [
+        ("Z", "Z"),
+        ("1", "1"),  # un nombre numérico se queda como cadena, sin comillas
+        ("Ñandú", "Ñandú"),
+        ("con espacio", "con espacio"),
+        ("ab", "ab"),
+        ("", ""),
+        ((0, 2), "(0, 2)"),
+        ((1, 2, 3), "(1, 2, 3)"),
+        ({"a": 1}, "{'a': 1}"),
+        (None, "None"),
+        (5, "5"),
+        ([0, 0], "[0, 0]"),
+    ],
+)
+def test_describir_estado_es_total(valor, texto):
+    assert describir_estado(valor) == texto
+
+
+def test_describir_estado_no_falla_con_un_objeto_raro():
+    class Raro:
+        def __repr__(self) -> str:
+            return "<raro>"
+
+    assert describir_estado(Raro()) == "<raro>"
+
+
+@pytest.mark.parametrize(
+    "ejemplo, inicio, objetivo",
+    [
+        ("grafo_lista.json", "A", "H"),
+        ("grafo_lista.json", "C", "C"),
+        ("laberinto_notas.json", (0, 0), (3, 3)),
+    ],
+)
+def test_problemas_de_entrada_vacio_si_los_extremos_son_estados(ejemplo, inicio, objetivo):
+    assert problemas_de_entrada(_espacio(ejemplo), inicio, objetivo) == []
+
+
+@pytest.mark.parametrize("raro", [{"a": 1}, (1, 2, 3), "ab", None, 5, [0, 0], ("A", "B")])
+@pytest.mark.parametrize(
+    "ejemplo, valido", [("grafo_lista.json", "A"), ("laberinto_notas.json", (0, 0))]
+)
+def test_problemas_de_entrada_con_valores_raros_no_lanza(ejemplo, valido, raro):
+    esp = _espacio(ejemplo)
+    texto = describir_estado(raro)
+    assert problemas_de_entrada(esp, raro, valido) == [
+        f"El inicio {texto} no es un estado del problema (no existe o está bloqueado)."
+    ]
+    assert problemas_de_entrada(esp, valido, raro) == [
+        f"El objetivo {texto} no es un estado del problema (no existe o está bloqueado)."
+    ]
+    assert len(problemas_de_entrada(esp, raro, raro)) == 2
+
+
+def test_problemas_de_entrada_texto_exacto():
+    esp = _espacio("laberinto_notas.json")
+    assert problemas_de_entrada(esp, (0, 2), (9, 9)) == [
+        "El inicio (0, 2) no es un estado del problema (no existe o está bloqueado).",
+        "El objetivo (9, 9) no es un estado del problema (no existe o está bloqueado).",
+    ]
+
+
+def test_resultado_entrada_invalida():
+    res = resultado_entrada_invalida("DFS", ["nota propia"], ["problema 1", "problema 2"])
+    assert res == ResultadoBusqueda(
+        algoritmo="DFS",
+        encontrada=False,
+        ruta=None,
+        costo=None,
+        orden_expansion=[],
+        pasos=[],
+        expansiones=0,
+        generados=0,
+        notas=["nota propia", "problema 1", "problema 2"],
+    )
+    # No guarda ni modifica la lista de notas que recibe.
+    notas = ["nota propia"]
+    resultado_entrada_invalida("DFS", notas, ["problema"])
+    assert notas == ["nota propia"]
+
+
+def test_reconstruir_ruta():
+    padre = {"A": None, "B": "A", "C": "A", "D": "C"}
+    assert reconstruir_ruta(padre, "D") == ["A", "C", "D"]
+    assert reconstruir_ruta(padre, "B") == ["A", "B"]
+    assert reconstruir_ruta(padre, "A") == ["A"]
+    assert reconstruir_ruta({(0, 0): None, (0, 1): (0, 0)}, (0, 1)) == [(0, 0), (0, 1)]
