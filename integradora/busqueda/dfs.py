@@ -16,13 +16,11 @@ DFS ignora los costos al buscar y no garantiza la ruta más corta ni la más bar
 """
 from integradora.busqueda.espacio import EspacioBusqueda, Estado
 from integradora.busqueda.resultado import (
-    NOTA_SIN_RUTA,
     Paso,
     ResultadoBusqueda,
-    costo_de_ruta,
     problemas_de_entrada,
-    reconstruir_ruta,
     resultado_entrada_invalida,
+    resultado_final,
 )
 
 NOMBRE = "DFS"
@@ -100,21 +98,14 @@ def dfs(
             break
         iteracion += 1
 
-    if encontrada:
-        ruta = reconstruir_ruta(padre, objetivo)
-        costo = costo_de_ruta(espacio, ruta)
-    else:
-        ruta, costo = None, None
-        notas.append(NOTA_SIN_RUTA)
-
-    return ResultadoBusqueda(
-        algoritmo=NOMBRE,
+    return resultado_final(
+        NOMBRE,
+        espacio,
+        objetivo,
         encontrada=encontrada,
-        ruta=ruta,
-        costo=costo,
+        padre=padre,
         orden_expansion=orden_expansion,
         pasos=pasos,
-        expansiones=len(orden_expansion),
         generados=generados,
         notas=notas,
     )

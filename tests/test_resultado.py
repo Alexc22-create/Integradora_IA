@@ -13,6 +13,7 @@ from integradora.busqueda.resultado import (
     problemas_de_entrada,
     reconstruir_ruta,
     resultado_entrada_invalida,
+    resultado_final,
 )
 from integradora.datos.cargador import cargar_ejemplo
 
@@ -361,3 +362,97 @@ def test_reconstruir_ruta():
     assert reconstruir_ruta(padre, "B") == ["A", "B"]
     assert reconstruir_ruta(padre, "A") == ["A"]
     assert reconstruir_ruta({(0, 0): None, (0, 1): (0, 0)}, (0, 1)) == [(0, 0), (0, 1)]
+
+
+def test_resultado_final_con_ruta():
+    esp = _espacio("grafo_costos.json")
+    padre = {"A": None, "C": "A", "B": "A", "F": "C", "H": "F"}
+    pasos = [_paso(0, "A")]
+    res = resultado_final(
+        "X",
+        esp,
+        "H",
+        encontrada=True,
+        padre=padre,
+        orden_expansion=["A", "C", "F", "H"],
+        pasos=pasos,
+        generados=6,
+        notas=["nota propia"],
+    )
+    assert res == ResultadoBusqueda(
+        algoritmo="X",
+        encontrada=True,
+        ruta=["A", "C", "F", "H"],
+        costo=9.0,
+        orden_expansion=["A", "C", "F", "H"],
+        pasos=pasos,
+        expansiones=4,
+        generados=6,
+        tiempo_s=None,
+        notas=["nota propia"],
+    )
+    assert isinstance(res.costo, float)
+
+
+def test_resultado_final_sin_ruta_anade_la_nota_sin_modificar_la_lista_recibida():
+    esp = _espacio("grafo_costos.json")
+    notas = ["nota propia"]
+    res = resultado_final(
+        "X",
+        esp,
+        "Z",
+        encontrada=False,
+        padre={"A": None, "B": "A"},
+        orden_expansion=["A", "B"],
+        pasos=[],
+        generados=2,
+        notas=notas,
+    )
+    assert res == ResultadoBusqueda(
+        algoritmo="X",
+        encontrada=False,
+        ruta=None,
+        costo=None,
+        orden_expansion=["A", "B"],
+        pasos=[],
+        expansiones=2,
+        generados=2,
+        notas=["nota propia", NOTA_SIN_RUTA],
+    )
+    assert notas == ["nota propia"]
+
+
+def test_resultado_final_no_comparte_la_lista_de_notas():
+    esp = _espacio("grafo_costos.json")
+    notas = ["nota propia"]
+    res = resultado_final(
+        "X",
+        esp,
+        "A",
+        encontrada=True,
+        padre={"A": None},
+        orden_expansion=["A"],
+        pasos=[],
+        generados=1,
+        notas=notas,
+    )
+    assert res.ruta == ["A"] and res.costo == 0.0
+    assert res.notas == notas and res.notas is not notas
+
+
+def test_resultado_final_en_laberinto():
+    esp = _espacio("laberinto_notas.json")
+    res = resultado_final(
+        "X",
+        esp,
+        (1, 1),
+        encontrada=True,
+        padre={(0, 0): None, (0, 1): (0, 0), (1, 1): (0, 1)},
+        orden_expansion=[(0, 0), (0, 1), (1, 1)],
+        pasos=[],
+        generados=3,
+        notas=[],
+    )
+    assert res.ruta == [(0, 0), (0, 1), (1, 1)]
+    assert res.costo == 2.0
+    assert res.expansiones == 3

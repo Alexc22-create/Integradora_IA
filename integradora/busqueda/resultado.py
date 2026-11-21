@@ -7,7 +7,8 @@ tabla que muestra la interfaz.
 También viven aquí las piezas que comparten todos los algoritmos y que no
 dependen de cómo recorre cada uno la frontera: el costo de una ruta, la
 validación de inicio y objetivo, el resultado de una búsqueda que no llega a
-empezar y la reconstrucción de la ruta a partir de los padres.
+empezar, la reconstrucción de la ruta a partir de los padres y el cierre del
+resultado de una búsqueda que sí corrió (``resultado_final``).
 """
 from dataclasses import dataclass, field
 
@@ -161,6 +162,46 @@ def reconstruir_ruta(padre: dict[Estado, Estado | None], objetivo: Estado) -> li
         nodo = padre[nodo]
     ruta.reverse()
     return ruta
+
+
+def resultado_final(
+    algoritmo: str,
+    espacio: EspacioBusqueda,
+    objetivo: Estado,
+    *,
+    encontrada: bool,
+    padre: dict[Estado, Estado | None],
+    orden_expansion: list[Estado],
+    pasos: list[Paso],
+    generados: int,
+    notas: list[str],
+) -> ResultadoBusqueda:
+    """Cierre común de una búsqueda que sí corrió: la ruta, su costo y el resultado.
+
+    Si ``encontrada``, la ruta sale de seguir ``padre`` desde ``objetivo`` y su costo
+    es el de sus aristas en ``espacio``. Si no, no hay ruta ni costo y se añade
+    ``NOTA_SIN_RUTA`` al final de las notas. Las expansiones son las de
+    ``orden_expansion``. No modifica ``notas`` ni comparte la lista con el resultado.
+    """
+    if encontrada:
+        ruta = reconstruir_ruta(padre, objetivo)
+        costo = costo_de_ruta(espacio, ruta)
+        notas = list(notas)
+    else:
+        ruta, costo = None, None
+        notas = notas + [NOTA_SIN_RUTA]
+
+    return ResultadoBusqueda(
+        algoritmo=algoritmo,
+        encontrada=encontrada,
+        ruta=ruta,
+        costo=costo,
+        orden_expansion=orden_expansion,
+        pasos=pasos,
+        expansiones=len(orden_expansion),
+        generados=generados,
+        notas=notas,
+    )
 
 
 def _es_celda(valor: object) -> bool:
