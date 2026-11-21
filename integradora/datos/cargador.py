@@ -10,7 +10,7 @@ import functools
 import json
 import math
 from pathlib import Path, PurePath
-from typing import Literal
+from typing import Callable, Literal
 
 from integradora.datos.modelos import (
     Heuristica,
@@ -357,6 +357,17 @@ class _Lector:
             self.incidencias.append(_error(ubicacion, mensaje, sugerencia))
         self._errores += 1
 
+    def error_perezoso(self, construir: Callable[[], tuple[str, str, str]]) -> None:
+        """Como ``error``, pero el texto solo se construye si aún se va a mostrar.
+
+        Evita formatear millones de mensajes en un archivo hostil: pasado el tope
+        de ``_MAX_ERRORES`` basta con contar el error.
+        """
+        if self._errores < _MAX_ERRORES:
+            self.error(*construir())
+        else:
+            self._errores += 1
+
     def advertencia(self, ubicacion: str, mensaje: str, sugerencia: str = "") -> None:
         self.incidencias.append(_advertencia(ubicacion, mensaje, sugerencia))
 
@@ -398,11 +409,13 @@ def _normalizar_adyacencia(
             for posicion, vecino in enumerate(vecinos):
                 nombre = lector.nombre(vecino)
                 if nombre is None:
-                    lector.error(
-                        f'{origen}[{posicion}]',
-                        f'El vecino {_resumir(vecino)} del nodo "{origen}" no es un '
-                        "nombre de nodo válido.",
-                        "Los vecinos deben ser texto (o un número entero).",
+                    lector.error_perezoso(
+                        lambda: (
+                            f"{origen}[{posicion}]",
+                            f'El vecino {_resumir(vecino)} del nodo "{origen}" no es un '
+                            "nombre de nodo válido.",
+                            "Los vecinos deben ser texto (o un número entero).",
+                        )
                     )
                     continue
                 destinos[nombre] = 1.0
@@ -410,11 +423,13 @@ def _normalizar_adyacencia(
             for vecino, costo in vecinos.items():
                 numero = _numero(costo)
                 if numero is None:
-                    lector.error(
-                        f"{origen} → {vecino}",
-                        f'El costo de la arista "{origen}" → "{vecino}" no es un '
-                        f"número finito (vale {_resumir(costo)}).",
-                        "Escribe el costo como un número, por ejemplo 2 o 3.5.",
+                    lector.error_perezoso(
+                        lambda: (
+                            f"{origen} → {vecino}",
+                            f'El costo de la arista "{origen}" → "{vecino}" no es un '
+                            f"número finito (vale {_resumir(costo)}).",
+                            "Escribe el costo como un número, por ejemplo 2 o 3.5.",
+                        )
                     )
                     continue
                 destinos[vecino] = numero
@@ -689,19 +704,14 @@ def _leer_parametros(lector: _Lector, crudo: object) -> ParametrosGA:
         )
         return ParametrosGA()
     valores: dict[str, int | float] = {}
+    desconocidos: list[str] = []
     for campo, valor in crudo.items():
         if campo in _CAMPOS_ENTEROS_GA:
             leido, esperado = _entero(valor), "un número entero"
         elif campo in _CAMPOS_PROBABILIDAD_GA:
             leido, esperado = _numero(valor), "un número"
         else:
-            lector.advertencia(
-                f"parametros.{campo}",
-                f"El parámetro '{campo}' no existe; se ignora.",
-                "Los parámetros válidos son: "
-                + ", ".join(_CAMPOS_ENTEROS_GA + _CAMPOS_PROBABILIDAD_GA)
-                + ".",
-            )
+            desconocidos.append(campo)
             continue
         if leido is None:
             lector.error(
@@ -710,6 +720,14 @@ def _leer_parametros(lector: _Lector, crudo: object) -> ParametrosGA:
             )
             continue
         valores[campo] = leido
+    if desconocidos:  # una sola advertencia, aunque el archivo traiga miles
+        lector.advertencia(
+            "parametros",
+            f"Parámetros desconocidos (se ignoran): {_listar(desconocidos)}.",
+            "Los parámetros válidos son: "
+            + ", ".join(_CAMPOS_ENTEROS_GA + _CAMPOS_PROBABILIDAD_GA)
+            + ".",
+        )
     return ParametrosGA(**valores)
 
 

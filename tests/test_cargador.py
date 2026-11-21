@@ -1,6 +1,7 @@
 """Pruebas del cargador de JSON: formatos, normalización y entradas hostiles."""
 import pytest
 
+from integradora.datos import cargador
 from integradora.datos.cargador import (
     cargar_archivo,
     cargar_ejemplo,
@@ -221,41 +222,127 @@ def test_json_hostil(texto):
 
 
 @pytest.mark.parametrize(
-    "texto",
+    "texto, palabra",
     [
-        "{}",
-        '{"A": 1}',
-        '{"A": ["B"], "B": {"A": 1}}',
-        '{"A": [["B"]]}',
-        '{"A": {"B": "2"}}',
-        '{"A": {"B": true}}',
-        '{"A": {"B": null}}',
-        '{"A": {"B": ' + "9" * 400 + "}}",
-        '{"A": {"B": ' + "9" * 5000 + "}}",
-        '{"A": [null]}',
-        '{"A": [1.5]}',
-        '{"laberinto": []}',
-        '{"laberinto": [[]]}',
-        '{"laberinto": "x"}',
-        '{"laberinto": [[0, true]]}',
-        '{"laberinto": [[0, 1.5]]}',
-        '{"funcion_objetivo": "x", "objetivo": "max"}',
-        '{"funcion_objetivo": "x", "objetivo": "max", "variables": {"x": [1]}}',
-        '{"funcion_objetivo": "x", "objetivo": "max", "variables": {"x": [1, "a"]}}',
-        '{"funcion_objetivo": "x", "objetivo": "max", "variables": {"x": [1, 2]},'
-        ' "parametros": {"poblacion": "mucho"}}',
-        '{"funcion_objetivo": "x", "objetivo": "max", "variables": {"x": [1, 2]},'
-        ' "restricciones": "x < 3"}',
-        '{"tipo": "grafo", "grafo": {}}',
-        '{"grafo": {"A": 1}, "inicio": "A"}',
-        '{"grafo": {"A": ["B"]}, "dirigido": "si", "heuristica": [1], "posiciones": 3}',
+        # Costos que no son números: texto, booleano, null y enteros gigantes.
+        ('{"A": {"B": "2"}}', "costo"),
+        ('{"A": {"B": true}}', "costo"),
+        ('{"A": {"B": false}}', "costo"),
+        ('{"A": {"B": null}}', "costo"),
+        ('{"A": {"B": ' + "9" * 400 + "}}", "costo"),
+        ('{"A": {"B": ' + "9" * 5000 + "}}", "dígitos"),
+        # Vecinos que no son nombres de nodo.
+        ('{"A": [null]}', "vecino"),
+        ('{"A": [1.5]}', "vecino"),
+        ('{"A": [true]}', "vecino"),
+        # Formatos no reconocidos.
+        ("{}", "vacío"),
+        ('{"A": 1}', "formato"),
+        ('{"A": ["B"], "B": {"A": 1}}', "formato"),
+        ('{"A": [["B"]]}', "formato"),
+        ('{"laberinto": "x"}', "formato"),
+        ('{"tipo": "grafo", "grafo": {}}', "grafo"),
+        ('{"grafo": {"A": 1}, "inicio": "A"}', "grafo"),
+        # Laberintos con celdas que no son enteros, o sin filas.
+        ('{"laberinto": []}', "vacía"),
+        ('{"laberinto": [[]]}', "fila"),
+        ('{"laberinto": [[0, true]]}', "celda"),
+        ('{"laberinto": [[0, 1.5]]}', "celda"),
+        ('{"laberinto": [[0, "1"]]}', "celda"),
+        ('{"laberinto": [[0, null]]}', "celda"),
+        # Optimización con campos que faltan o están mal formados.
+        ('{"funcion_objetivo": "x", "objetivo": "max"}', "variables"),
+        ('{"funcion_objetivo": "x", "variables": {"x": [1, 2]}}', "objetivo"),
+        ('{"funcion_objetivo": "x", "objetivo": "maximo", "variables": {"x": [1, 2]}}', "objetivo"),
+        ('{"funcion_objetivo": "x", "objetivo": "max", "variables": {"x": [1]}}', "variable"),
+        ('{"funcion_objetivo": "x", "objetivo": "max", "variables": {"x": [1, "a"]}}', "variable"),
+        (
+            '{"funcion_objetivo": "x", "objetivo": "max", "variables": {"x": [1, 2]},'
+            ' "parametros": {"poblacion": "mucho"}}',
+            "poblacion",
+        ),
+        (
+            '{"funcion_objetivo": "x", "objetivo": "max", "variables": {"x": [1, 2]},'
+            ' "restricciones": "x < 3"}',
+            "restricciones",
+        ),
     ],
 )
-def test_json_inesperado_no_lanza(texto):
+def test_entradas_invalidas_dan_un_error_concreto(texto, palabra):
     resultado = cargar_texto(texto)
+    assert resultado.ok is False
+    assert resultado.problema is None
+    errores = _errores(resultado)
+    assert len(errores) == 1
+    assert palabra in errores[0].mensaje.lower()
     assert _sin_error_inesperado(resultado)
-    assert resultado.problema is not None or len(_errores(resultado)) >= 1
-    assert resultado.ok == (resultado.problema is not None and not _errores(resultado))
+
+
+def test_campos_opcionales_invalidos_se_ignoran_con_advertencia():
+    texto = (
+        '{"grafo": {"A": ["B"], "B": []}, "dirigido": "si", '
+        '"heuristica": [1], "posiciones": 3, "inicio": 1.5}'
+    )
+    resultado = cargar_texto(texto)
+    assert resultado.ok
+    problema = resultado.problema
+    assert problema.dirigido is True  # calculado: A -> B no tiene inversa
+    assert problema.heuristica is None
+    assert problema.posiciones is None
+    assert problema.inicio is None
+    assert {i.ubicacion for i in _advertencias(resultado)} == {
+        "dirigido", "heuristica", "posiciones", "inicio",
+    }
+
+
+def test_errores_con_tope_y_resumen():
+    resultado = cargar_texto('{"A": [' + ",".join(["null"] * 50) + "]}")
+    assert resultado.ok is False
+    assert len(_errores(resultado)) == 20
+    resumen = _advertencias(resultado)
+    assert len(resumen) == 1
+    assert "30 errores más" in resumen[0].mensaje
+
+    costos = cargar_texto(
+        "{\"A\": {" + ",".join(f'"k{i}": null' for i in range(50)) + "}}"
+    )
+    assert len(_errores(costos)) == 20
+    assert "30 errores más" in _advertencias(costos)[0].mensaje
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        '{"A": [' + ",".join(["null"] * 10000) + "]}",
+        "{\"A\": {" + ",".join(f'"k{i}": true' for i in range(10000)) + "}}",
+    ],
+    ids=["vecinos", "costos"],
+)
+def test_mensajes_de_error_se_construyen_solo_si_se_muestran(
+    texto, monkeypatch
+):
+    """Un archivo hostil con millones de errores no debe formatear millones de mensajes."""
+    llamadas = []
+    original = cargador._resumir
+    monkeypatch.setattr(
+        cargador, "_resumir", lambda *a, **k: llamadas.append(1) or original(*a, **k)
+    )
+    resultado = cargar_texto(texto)
+    assert resultado.ok is False
+    assert len(llamadas) <= 20
+
+
+def test_parametros_desconocidos_dan_una_sola_advertencia():
+    pares = ",".join(f'"k{i}": 1' for i in range(1000))
+    texto = (
+        '{"funcion_objetivo": "x", "objetivo": "max", "variables": {"x": [1, 2]},'
+        ' "parametros": {"poblacion": 10, ' + pares + "}}"
+    )
+    resultado = cargar_texto(texto)
+    assert resultado.ok
+    assert resultado.problema.parametros.poblacion == 10
+    assert len(resultado.incidencias) == 1
+    assert resultado.incidencias[0].severidad == "advertencia"
 
 
 def test_json_profundamente_anidado_dentro_de_un_objeto():
