@@ -4,7 +4,8 @@ El cargador convierte el texto de un archivo en un ``Problema*`` de
 ``modelos.py``. Nunca lanza excepciones: cualquier fallo se devuelve como un
 ``ResultadoCarga`` con al menos una incidencia de severidad ``error`` escrita
 en español. Las reglas de validación del contenido (límites de tamaño, costos
-negativos, bucles, conexidad, etc.) son responsabilidad del validador.
+negativos, bucles, conexidad, etc.) son responsabilidad de ``validador.py``,
+que ``cargar_texto`` invoca antes y después de normalizar.
 """
 import functools
 import json
@@ -22,9 +23,14 @@ from integradora.datos.modelos import (
     ResultadoCarga,
     Variable,
 )
-
-# Tamaño máximo de un archivo cargado (el validador lo reutilizará).
-MAX_BYTES = 5 * 1024 * 1024
+from integradora.datos.validador import (
+    MAX_BYTES,
+    forma_grafo,
+    parece_laberinto,
+    texto_seguro,
+    validar_crudo,
+    validar_problema,
+)
 
 # Las notas del profe escriben ".jason", por eso se acepta además de ".json".
 EXTENSIONES_ADMITIDAS = (".json", ".jason", ".txt")
@@ -36,9 +42,6 @@ _CARPETA_EJEMPLOS = Path(__file__).resolve().parents[2] / "ejemplos"
 _MAX_ERRORES = 20
 
 Formato = Literal["grafo_lista", "grafo_costos", "laberinto", "optimizacion", "extendido"]
-
-# Claves que puede traer un laberinto (solo o en formato extendido).
-_CLAVES_LABERINTO = frozenset({"laberinto", "inicio", "objetivo", "tipo"})
 
 _CAMPOS_ENTEROS_GA = ("poblacion", "generaciones", "elitismo", "semilla")
 _CAMPOS_PROBABILIDAD_GA = ("prob_cruce", "prob_mutacion")
@@ -77,11 +80,18 @@ _TRADUCCIONES_JSON = (
 # ---------------------------------------------------------------------------
 
 def _error(ubicacion: str, mensaje: str, sugerencia: str = "") -> Incidencia:
-    return Incidencia("error", ubicacion, mensaje, sugerencia)
+    return Incidencia(
+        "error", texto_seguro(ubicacion), texto_seguro(mensaje), texto_seguro(sugerencia)
+    )
 
 
 def _advertencia(ubicacion: str, mensaje: str, sugerencia: str = "") -> Incidencia:
-    return Incidencia("advertencia", ubicacion, mensaje, sugerencia)
+    return Incidencia(
+        "advertencia",
+        texto_seguro(ubicacion),
+        texto_seguro(mensaje),
+        texto_seguro(sugerencia),
+    )
 
 
 def _fallo(*incidencias: Incidencia) -> ResultadoCarga:
@@ -258,41 +268,6 @@ def _leer_json(texto: str) -> tuple[object, Incidencia | None]:
 # Detección de formato
 # ---------------------------------------------------------------------------
 
-def _es_lista_de_vecinos(valor: object) -> bool:
-    """Lista de nodos (no contiene listas ni objetos): ``["B", "C"]``."""
-    return isinstance(valor, list) and not any(
-        isinstance(elemento, (list, dict)) for elemento in valor
-    )
-
-
-def _es_objeto_de_costos(valor: object) -> bool:
-    """Objeto nodo→costo (sus valores no son listas ni objetos): ``{"B": 2}``."""
-    return isinstance(valor, dict) and not any(
-        isinstance(elemento, (list, dict)) for elemento in valor.values()
-    )
-
-
-def _forma_grafo(datos: dict) -> Literal["grafo_lista", "grafo_costos"] | None:
-    """Forma de un grafo: todos los valores son listas, o todos son objetos."""
-    if not datos:
-        return None
-    valores = list(datos.values())
-    if all(_es_lista_de_vecinos(valor) for valor in valores):
-        return "grafo_lista"
-    if all(_es_objeto_de_costos(valor) for valor in valores):
-        return "grafo_costos"
-    return None
-
-
-def _parece_laberinto(datos: dict) -> bool:
-    valor = datos.get("laberinto")
-    if not isinstance(valor, list) or not all(isinstance(fila, list) for fila in valor):
-        return False
-    # ``[]`` es ambiguo (matriz vacía o nodo sin vecinos): solo es un laberinto
-    # si el resto de claves también lo son.
-    return bool(valor) or set(datos) <= _CLAVES_LABERINTO
-
-
 def detectar_formato(datos: object) -> Formato | None:
     """Detecta el formato por la forma de los valores, no solo por las claves.
 
@@ -303,9 +278,9 @@ def detectar_formato(datos: object) -> Formato | None:
         return None
     if isinstance(datos.get("funcion_objetivo"), str):
         return "optimizacion"
-    if _parece_laberinto(datos):
+    if parece_laberinto(datos):
         return "laberinto"
-    forma = _forma_grafo(datos)
+    forma = forma_grafo(datos)
     if forma is not None:
         return forma
     if isinstance(datos.get("grafo"), dict):
@@ -475,12 +450,17 @@ def _contar_alcanzables(inicio: str, vecinos: dict) -> int:
 
 
 def _es_arbol(adyacencia: dict[str, dict[str, float]], dirigido: bool) -> bool:
-    """Árbol: conexo con n-1 aristas, o dirigido con una sola raíz y un padre por nodo."""
+    """Árbol: conexo con n-1 aristas, o dirigido con una sola raíz y un padre por nodo.
+
+    Los bucles no cuentan: el validador los elimina, y quitarlos no debe cambiar
+    el tipo del grafo.
+    """
     if dirigido:
         padres = dict.fromkeys(adyacencia, 0)
-        for destinos in adyacencia.values():
+        for origen, destinos in adyacencia.items():
             for destino in destinos:
-                padres[destino] += 1
+                if destino != origen:
+                    padres[destino] += 1
         raices = [nodo for nodo, cantidad in padres.items() if cantidad == 0]
         if len(raices) != 1 or any(cantidad > 1 for cantidad in padres.values()):
             return False
@@ -490,6 +470,8 @@ def _es_arbol(adyacencia: dict[str, dict[str, float]], dirigido: bool) -> bool:
     aristas: set[frozenset[str]] = set()
     for origen, destinos in adyacencia.items():
         for destino in destinos:
+            if destino == origen:
+                continue
             vecinos[origen].add(destino)
             vecinos[destino].add(origen)
             aristas.add(frozenset((origen, destino)))
@@ -600,7 +582,7 @@ def _construir_grafo(
 
 def _construir_grafo_extendido(lector: _Lector, datos: dict) -> ProblemaGrafo | None:
     crudo = datos["grafo"]
-    forma = _forma_grafo(crudo)
+    forma = forma_grafo(crudo)
     if forma is None:
         lector.error(
             "grafo",
@@ -823,7 +805,23 @@ def cargar_texto(texto: str) -> ResultadoCarga:
     datos, error = _leer_json(texto)
     if error is not None:
         return _fallo(error)
-    return _convertir(datos)
+
+    # 1) Validar el JSON crudo, antes de normalizar: así lo que no tiene sentido
+    #    (matriz irregular, grafo gigante...) nunca llega a construirse.
+    previas = validar_crudo(datos)
+    if any(incidencia.severidad == "error" for incidencia in previas):
+        return _fallo(*previas)
+
+    # 2) Normalizar y 3) validar el problema ya construido (esto último también
+    #    quita los bucles del grafo; un error descarta el problema).
+    resultado = _convertir(datos)
+    incidencias = previas + resultado.incidencias
+    problema = resultado.problema
+    if problema is not None:
+        incidencias += validar_problema(problema)
+        if any(incidencia.severidad == "error" for incidencia in incidencias):
+            problema = None
+    return ResultadoCarga(problema=problema, incidencias=incidencias)
 
 
 @_nunca_lanza

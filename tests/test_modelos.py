@@ -22,6 +22,10 @@ def test_resultado_carga_ok():
     con_advertencia = ResultadoCarga(problema=problema, incidencias=[advertencia])
     assert con_advertencia.ok is True
 
+    # Un problema presente no basta: un error de severidad "error" lo bloquea.
+    con_error = ResultadoCarga(problema=problema, incidencias=[advertencia, error])
+    assert con_error.ok is False
+
 
 def test_costos_negativos():
     con_negativo = ProblemaGrafo({"A": {"B": -1.0}, "B": {}}, True, True, "grafo")
