@@ -32,6 +32,9 @@ from integradora.datos.modelos import (
 RUTA_APP = Path(__file__).resolve().parents[1] / "app.py"
 NINGUNO = "(ninguno)"
 RUTA_A_H = "Ruta: A → B → E → H"
+RUTA_A_H_DE_MENOR_COSTO = "Ruta: A → C → F → H"
+# Con una arista negativa (el costo -1 de A a B) UCS no se ofrece; BFS y DFS siguen.
+GRAFO_CON_NEGATIVO = '{"A": {"B": -1, "C": 4}, "B": {"A": -1}, "C": {}}'
 
 
 # ---------------------------------------------------------------------------
@@ -117,7 +120,7 @@ def test_ejemplo_grafo_ejecuta_bfs_y_dfs():
     assert len(at.error) == 0
     assert RUTA_A_H in [exito.value for exito in at.success]
     assert len(at.dataframe) >= 2
-    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS"]
+    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS", "UCS"]
 
 
 def test_cambio_de_archivo_no_arrastra_estado():
@@ -125,7 +128,7 @@ def test_cambio_de_archivo_no_arrastra_estado():
     elegir_archivo(at, "grafo_lista.json")
     elegir_nodos(at, "grafo_lista.json", "A", "H")
     ejecutar(at)
-    assert len(at.dataframe) == 2
+    assert len(at.dataframe) == 3
 
     elegir_archivo(at, "laberinto_clase.json")
     assert not at.exception
@@ -255,13 +258,41 @@ def test_opciones_de_algoritmos_filtra_por_heuristica(monkeypatch):
     opciones = modulo["opciones_de_algoritmos"]
 
     extendido = crear_espacio(cargar_ejemplo("grafo_extendido.json").problema)  # h hacia H
-    assert opciones(extendido, "H") == ["BFS", "DFS", "Heur"]
-    assert opciones(extendido, "G") == ["BFS", "DFS"]
-    assert opciones(extendido, None) == ["BFS", "DFS"]
+    assert opciones(extendido, "H", False) == ["BFS", "DFS", "UCS", "Heur"]
+    assert opciones(extendido, "G", False) == ["BFS", "DFS", "UCS"]
+    assert opciones(extendido, None, False) == ["BFS", "DFS", "UCS"]
     sin_h = crear_espacio(cargar_ejemplo("grafo_lista.json").problema)
-    assert opciones(sin_h, "H") == ["BFS", "DFS"]
+    assert opciones(sin_h, "H", False) == ["BFS", "DFS", "UCS"]
     laberinto = crear_espacio(cargar_ejemplo("laberinto_notas.json").problema)
-    assert opciones(laberinto, (3, 3)) == ["BFS", "DFS", "Heur"]  # Manhattan siempre
+    assert opciones(laberinto, (3, 3), False) == ["BFS", "DFS", "UCS", "Heur"]  # Manhattan siempre
+
+
+def test_opciones_de_algoritmos_excluye_los_que_exigen_costos_no_negativos(monkeypatch):
+    modulo = cargar_app_sin_ejecutar()
+    opciones = modulo["opciones_de_algoritmos"]
+    costos = crear_espacio(cargar_ejemplo("grafo_costos.json").problema)
+    assert opciones(costos, "H", False) == ["BFS", "DFS", "UCS"]
+    assert opciones(costos, "H", True) == ["BFS", "DFS"]
+
+    # El filtro sigue el campo del registro, no el nombre del algoritmo, y se suma al de h(n).
+    monkeypatch.setitem(modulo["ALGORITMOS"], "Neg", Algoritmo("Neg", bfs, False, True))
+    monkeypatch.setitem(modulo["ALGORITMOS"], "Libre", Algoritmo("Libre", bfs, False, False))
+    monkeypatch.setitem(modulo["ALGORITMOS"], "HeurNeg", Algoritmo("HeurNeg", bfs, True, True))
+    extendido = crear_espacio(cargar_ejemplo("grafo_extendido.json").problema)  # h hacia H
+    assert opciones(extendido, "H", False) == ["BFS", "DFS", "UCS", "Neg", "Libre", "HeurNeg"]
+    assert opciones(extendido, "H", True) == ["BFS", "DFS", "Libre"]
+    assert opciones(extendido, "G", True) == ["BFS", "DFS", "Libre"]
+
+
+def test_tiene_costos_negativos_solo_en_grafos_con_una_arista_negativa():
+    tiene_costos_negativos = cargar_app_sin_ejecutar()["tiene_costos_negativos"]
+    assert tiene_costos_negativos(cargar_ejemplo("grafo_costos.json").problema) is False
+    assert tiene_costos_negativos(cargar_ejemplo("grafo_lista.json").problema) is False
+    assert tiene_costos_negativos(cargar_ejemplo("laberinto_clase.json").problema) is False
+    assert tiene_costos_negativos(cargar_texto(GRAFO_CON_NEGATIVO).problema) is True
+    # Cero no es negativo.
+    cero = ProblemaGrafo({"A": {"B": 0.0}, "B": {}}, True, True, "grafo")
+    assert tiene_costos_negativos(cero) is False
 
 
 def test_app_llama_a_main_al_final():
@@ -343,7 +374,7 @@ def test_laberinto_sin_inicio_ni_objetivo_usa_las_esquinas():
     assert not at.exception
     assert len(at.error) == 0
     assert any(exito.value.startswith("Ruta: (0, 0) → ") for exito in at.success)
-    assert len(at.dataframe) == 2
+    assert len(at.dataframe) == 3
 
 
 def test_laberinto_con_inicio_y_objetivo_en_el_archivo_los_preselecciona():
@@ -361,7 +392,7 @@ def test_laberinto_muestra_vista_previa_sin_resultados():
     elegir_archivo(at, "laberinto_clase.json")
     assert len(at.get("image")) == 1  # solo la vista previa
     ejecutar(at)
-    assert len(at.get("image")) == 3  # vista previa + una gráfica por algoritmo
+    assert len(at.get("image")) == 4  # vista previa + una gráfica por algoritmo
 
 
 def test_extremos_del_archivo_fuera_del_laberinto_se_avisan_y_se_ignoran():
@@ -580,8 +611,8 @@ def test_la_ultima_ejecucion_vive_en_un_solo_hueco():
     ultima = at.session_state["ultima_ejecucion"]
     assert set(ultima) == {"archivo", "firma", "resultados"}
     assert ultima["archivo"] == "grafo_lista.json"
-    assert ultima["firma"] == ("A", "H", ("BFS", "DFS"))
-    assert list(ultima["resultados"]) == ["BFS", "DFS"]
+    assert ultima["firma"] == ("A", "H", ("BFS", "DFS", "UCS"))
+    assert list(ultima["resultados"]) == ["BFS", "DFS", "UCS"]
     assert ultima["resultados"]["BFS"].ruta == ["A", "B", "E", "H"]
 
 
@@ -590,11 +621,11 @@ def test_los_resultados_sobreviven_a_otro_rerun_y_no_se_muestran_obsoletos():
     elegir_archivo(at, "grafo_lista.json")
     elegir_nodos(at, "grafo_lista.json", "A", "H")
     ejecutar(at)
-    assert len(at.dataframe) == 2
+    assert len(at.dataframe) == 3
 
     at.run()  # un rerun cualquiera (lo que causaría otro widget)
     assert not at.exception
-    assert len(at.dataframe) == 2
+    assert len(at.dataframe) == 3
     assert RUTA_A_H in [exito.value for exito in at.success]
 
     at.selectbox(key="objetivo::grafo_lista.json").select("G").run()  # firma distinta
@@ -603,7 +634,7 @@ def test_los_resultados_sobreviven_a_otro_rerun_y_no_se_muestran_obsoletos():
     assert len(at.error) == 0
 
     at.selectbox(key="objetivo::grafo_lista.json").select("H").run()  # vuelve a coincidir
-    assert len(at.dataframe) == 2
+    assert len(at.dataframe) == 3
 
     at.multiselect(key="algoritmos::grafo_lista.json").unselect("DFS").run()  # otra firma
     assert len(at.dataframe) == 0
@@ -618,7 +649,7 @@ def test_ejecutar_sobrescribe_el_hueco():
     assert len(at.dataframe) == 0
     ejecutar(at)
 
-    assert at.session_state["ultima_ejecucion"]["firma"] == ("A", "G", ("BFS", "DFS"))
+    assert at.session_state["ultima_ejecucion"]["firma"] == ("A", "G", ("BFS", "DFS", "UCS"))
     rutas = [exito.value for exito in at.success]
     assert rutas
     assert all(ruta.startswith("Ruta: A → ") and ruta.endswith(" → G") for ruta in rutas)
@@ -632,7 +663,7 @@ def test_los_resultados_de_un_archivo_no_aparecen_en_otro_con_la_misma_seleccion
     elegir_archivo(at, "grafo_lista.json")
     elegir_nodos(at, "grafo_lista.json", "A", "H")
     ejecutar(at)
-    assert len(at.dataframe) == 2
+    assert len(at.dataframe) == 3
 
     elegir_archivo(at, "grafo_costos.json")  # también tiene los nodos A..H
     elegir_nodos(at, "grafo_costos.json", "A", "H")  # misma firma que la corrida anterior
@@ -657,7 +688,7 @@ def test_un_solo_algoritmo_y_cero_algoritmos():
     at = nueva_app()
     elegir_archivo(at, "grafo_lista.json")
     elegir_nodos(at, "grafo_lista.json", "A", "H")
-    at.multiselect(key="algoritmos::grafo_lista.json").unselect("DFS").run()
+    at.multiselect(key="algoritmos::grafo_lista.json").set_value(["BFS"]).run()
     ejecutar(at)
     assert [pestana.label for pestana in at.tabs] == ["BFS"]
     assert len(at.dataframe) == 1
@@ -680,7 +711,7 @@ def test_objetivo_inalcanzable_no_es_un_error():
     assert len(at.error) == 0
     assert len(at.success) == 0
     assert any("No existe ruta" in aviso.value for aviso in at.warning)
-    assert len(at.dataframe) == 2
+    assert len(at.dataframe) == 3
 
 
 def test_inicio_igual_al_objetivo_se_ejecuta():
@@ -697,15 +728,69 @@ def test_las_opciones_de_algoritmos_siguen_al_objetivo(monkeypatch):
     at = nueva_app()
     elegir_archivo(at, "grafo_extendido.json")  # h declarada solo hacia H
     clave = "algoritmos::grafo_extendido.json"
-    assert at.multiselect(key=clave).options == ["BFS", "DFS", "Heur"]
-    assert at.multiselect(key=clave).value == ["BFS", "DFS", "Heur"]  # por defecto, todas
+    assert at.multiselect(key=clave).options == ["BFS", "DFS", "UCS", "Heur"]
+    assert at.multiselect(key=clave).value == ["BFS", "DFS", "UCS", "Heur"]  # por defecto, todas
 
     at.selectbox(key="objetivo::grafo_extendido.json").select("G").run()
     assert not at.exception
-    assert at.multiselect(key=clave).options == ["BFS", "DFS"]
+    assert at.multiselect(key=clave).options == ["BFS", "DFS", "UCS"]
 
     elegir_archivo(at, "grafo_lista.json")  # sin heurística
-    assert at.multiselect(key="algoritmos::grafo_lista.json").options == ["BFS", "DFS"]
+    assert at.multiselect(key="algoritmos::grafo_lista.json").options == ["BFS", "DFS", "UCS"]
+
+
+def test_un_grafo_con_costo_negativo_no_ofrece_ucs_pero_si_bfs_y_dfs():
+    at = nueva_app({"negativo.json": cargar_texto(GRAFO_CON_NEGATIVO)})
+    elegir_archivo(at, "negativo.json")
+    elegir_nodos(at, "negativo.json", "A", "C")
+    clave = "algoritmos::negativo.json"
+
+    assert not at.exception
+    assert at.multiselect(key=clave).options == ["BFS", "DFS"]
+    assert at.multiselect(key=clave).value == ["BFS", "DFS"]
+    # El aviso del validador explica por qué (el archivo se carga igual).
+    assert any("costo negativo" in aviso.value for aviso in at.warning)
+    assert any("se excluyen UCS" in aviso.value for aviso in at.warning)
+
+    ejecutar(at)
+    assert not at.exception
+    assert len(at.error) == 0
+    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS"]
+    assert len(at.dataframe) == 2
+    assert at.session_state["ultima_ejecucion"]["firma"] == ("A", "C", ("BFS", "DFS"))
+
+    # Cambiar el objetivo no devuelve UCS mientras el grafo siga teniendo la arista negativa.
+    at.selectbox(key="objetivo::negativo.json").select("B").run()
+    assert not at.exception
+    assert at.multiselect(key=clave).options == ["BFS", "DFS"]
+
+
+def test_un_grafo_sin_costos_negativos_ofrece_ucs_y_lo_ejecuta():
+    at = nueva_app()
+    elegir_archivo(at, "grafo_costos.json")
+    elegir_nodos(at, "grafo_costos.json", "A", "H")
+    assert at.multiselect(key="algoritmos::grafo_costos.json").options == ["BFS", "DFS", "UCS"]
+
+    ejecutar(at)
+    assert not at.exception
+    assert len(at.error) == 0
+    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS", "UCS"]
+    assert RUTA_A_H_DE_MENOR_COSTO in [exito.value for exito in at.success]
+    # Las entradas obsoletas de UCS se avisan como notas de su pestaña.
+    notas = [aviso.value for aviso in at.info]
+    assert "Entrada ignorada: E con costo 9" in notas
+    assert "Entrada ignorada: G con costo 9" in notas
+    tabla_ucs = at.dataframe[2].value
+    assert list(tabla_ucs.columns) == [
+        "Iteración",
+        "Frontera (g, nodo)",
+        "Nodo actual",
+        "g",
+        "Vecinos con nuevo costo",
+        "Mejoras",
+        "Mejores costos",
+    ]
+    assert "E: 9 → 6, F: 7" in tabla_ucs["Mejoras"].tolist()
 
 
 def test_un_algoritmo_que_falla_no_oculta_a_los_demas(monkeypatch):
@@ -719,8 +804,8 @@ def test_un_algoritmo_que_falla_no_oculta_a_los_demas(monkeypatch):
     ejecutar(at)
 
     assert not at.exception
-    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS", "Roto"]
-    assert len(at.dataframe) == 2
+    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS", "UCS", "Roto"]
+    assert len(at.dataframe) == 3
     assert RUTA_A_H in [exito.value for exito in at.success]
     (error,) = at.error
     assert "Roto" in error.value
@@ -738,9 +823,9 @@ def test_una_grafica_que_falla_no_tumba_la_pantalla(monkeypatch):
     ejecutar(at)
 
     assert not at.exception
-    assert len(at.dataframe) == 2  # las tablas se muestran igual
+    assert len(at.dataframe) == 3  # las tablas se muestran igual
     assert RUTA_A_H in [exito.value for exito in at.success]
-    assert len(at.error) == 2  # una por algoritmo
+    assert len(at.error) == 3  # una por algoritmo
     assert all("gráfica" in error.value for error in at.error)
     assert len(at.get("image")) == 0
 
@@ -807,8 +892,8 @@ def test_nombres_hostiles_se_muestran_literales_de_punta_a_punta():
 
     assert not at.exception
     assert len(at.error) == 0  # ni errores de carga ni "no se pudo dibujar"
-    assert len(at.dataframe) == 2
-    assert len(at.get("image")) == 2
+    assert len(at.dataframe) == 3
+    assert len(at.get("image")) == 3
     assert r"Ruta: \$\\foo\$ → \*\*x\*\* → \_a\_ → \[a\](http\://x)" in [
         exito.value for exito in at.success
     ]

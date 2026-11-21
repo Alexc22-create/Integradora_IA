@@ -225,30 +225,133 @@ def test_columnas_pueden_nombrar_claves_de_extra(monkeypatch):
     monkeypatch.setitem(
         COLUMNAS_POR_ALGORITMO,
         "FALSO",
-        ["Iteración", "Nodo actual", "g", "Frontera (g, nodo)", "h"],
+        ["Iteración", "Nodo actual", "g", "Cola (g, nodo)", "h"],
     )
     esp = _espacio("grafo_lista.json")
     pasos = [
-        _paso(1, "A", extra={"g": 0.0, "Frontera (g, nodo)": [(0.0, "A")], "h": 8.0}),
-        _paso(2, "B", extra={"g": 2.0, "Frontera (g, nodo)": [(2.0, "B"), (5.0, "C")]}),
+        _paso(1, "A", extra={"g": 0.0, "Cola (g, nodo)": [(0.0, "A")], "h": 8.0}),
+        _paso(2, "B", extra={"g": 2.0, "Cola (g, nodo)": [(2.0, "B"), (5.0, "C")]}),
     ]
     df, _ = pasos_a_dataframe(_resultado(pasos, algoritmo="FALSO"), esp)
-    assert list(df.columns) == ["Iteración", "Nodo actual", "g", "Frontera (g, nodo)", "h"]
-    # Los números de extra se conservan tal cual; las listas se formatean.
+    assert list(df.columns) == ["Iteración", "Nodo actual", "g", "Cola (g, nodo)", "h"]
+    # Los números de extra se conservan tal cual; las listas se formatean, y los
+    # números que van dentro de ellas se muestran sin decimales sobrantes.
     assert list(df["g"]) == [0.0, 2.0]
-    assert df.iloc[0]["Frontera (g, nodo)"] == "[(0.0, A)]"
-    assert df.iloc[1]["Frontera (g, nodo)"] == "[(2.0, B), (5.0, C)]"
+    assert df.iloc[0]["Cola (g, nodo)"] == "[(0, A)]"
+    assert df.iloc[1]["Cola (g, nodo)"] == "[(2, B), (5, C)]"
     assert df.iloc[0]["h"] == 8.0
     # Un paso sin esa clave deja la celda vacía en lugar de fallar.
     assert df["h"].isna().iloc[1]
 
 
 def test_extra_con_estados_de_laberinto_usa_su_nombre(monkeypatch):
-    monkeypatch.setitem(COLUMNAS_POR_ALGORITMO, "FALSO", ["Nodo actual", "Frontera (g, nodo)"])
+    monkeypatch.setitem(COLUMNAS_POR_ALGORITMO, "FALSO", ["Nodo actual", "Cola (g, nodo)"])
     esp = _espacio("laberinto_notas.json")
-    paso = _paso(1, (0, 0), extra={"Frontera (g, nodo)": [(1.0, (0, 1))]})
+    paso = _paso(1, (0, 0), extra={"Cola (g, nodo)": [(1.0, (0, 1))]})
     df, _ = pasos_a_dataframe(_resultado([paso], algoritmo="FALSO"), esp)
-    assert df.iloc[0]["Frontera (g, nodo)"] == "[(1.0, (0, 1))]"
+    assert df.iloc[0]["Cola (g, nodo)"] == "[(1, (0, 1))]"
+
+
+COLUMNAS_UCS = [
+    "Iteración",
+    "Frontera (g, nodo)",
+    "Nodo actual",
+    "g",
+    "Vecinos con nuevo costo",
+    "Mejoras",
+    "Mejores costos",
+]
+
+
+def test_columnas_de_ucs():
+    assert COLUMNAS_POR_ALGORITMO["UCS"] == COLUMNAS_UCS
+    df, _ = pasos_a_dataframe(_resultado([_paso()], algoritmo="UCS"), _espacio("grafo_costos.json"))
+    assert list(df.columns) == COLUMNAS_UCS
+
+
+def test_ucs_lee_la_frontera_de_frontera_antes_y_los_mejores_costos_de_mejor_costo():
+    paso = _paso(
+        0,
+        "A",
+        frontera_antes=[(0.0, "A"), (2.5, "B")],
+        extra={
+            "g": 0.0,
+            "mejor_costo": {"A": 0.0, "B": 2.5},
+            "Vecinos con nuevo costo": {"B": 2.5, "C": 5.0},
+            "Mejoras": "B: 2.5, C: 5",
+        },
+    )
+    df, _ = pasos_a_dataframe(_resultado([paso], algoritmo="UCS"), _espacio("grafo_costos.json"))
+    fila = df.iloc[0]
+    assert fila["Frontera (g, nodo)"] == "[(0, A), (2.5, B)]"
+    assert fila["g"] == 0.0
+    assert fila["Vecinos con nuevo costo"] == "B: 2.5, C: 5"
+    assert fila["Mejoras"] == "B: 2.5, C: 5"
+    # El alias lee ``extra["mejor_costo"]``; no hay una segunda copia bajo el nombre de la columna.
+    assert fila["Mejores costos"] == "A: 0, B: 2.5"
+    for columna in COLUMNAS_UCS:
+        assert df[columna].notna().any(), columna
+
+
+def test_las_columnas_de_ucs_sin_sus_claves_quedan_vacias_sin_fallar():
+    df, _ = pasos_a_dataframe(_resultado([_paso()], algoritmo="UCS"), _espacio("grafo_costos.json"))
+    assert df["Mejores costos"].isna().all()
+    assert df["Frontera (g, nodo)"].iloc[0] == "[]"
+
+
+def test_un_diccionario_en_una_celda_se_muestra_como_clave_valor_en_su_orden():
+    esp = _espacio("laberinto_notas.json")
+    paso = _paso(0, (0, 0), extra={"mejor_costo": {(0, 0): 0.0, (0, 1): 1.0, (1, 1): 2.5}})
+    df, _ = pasos_a_dataframe(_resultado([paso], algoritmo="UCS"), esp)
+    assert df.iloc[0]["Mejores costos"] == "(0, 0): 0, (0, 1): 1, (1, 1): 2.5"
+
+    esp = _espacio("grafo_costos.json")
+    for diccionario, texto in [
+        ({"B": 2.0, "A": 0.0}, "B: 2, A: 0"),  # el orden de inserción, no el alfabético
+        ({}, ""),
+        ({"A": 1234.5}, "A: 1234.5"),
+    ]:
+        paso = _paso(0, "A", extra={"mejor_costo": diccionario})
+        df, _ = pasos_a_dataframe(_resultado([paso], algoritmo="UCS"), esp)
+        assert df.iloc[0]["Mejores costos"] == texto
+
+
+def test_los_numeros_dentro_de_listas_tuplas_y_diccionarios_se_muestran_con_g():
+    esp = _espacio("grafo_costos.json")
+    paso = _paso(
+        0,
+        "A",
+        frontera_antes=[(2.0, "B"), (9.0, "C"), (0.5, "D")],
+        extra={"g": 9.0, "mejor_costo": {"A": 0.0, "B": 9.0, "C": 0.1 + 0.2}},
+    )
+    df, _ = pasos_a_dataframe(_resultado([paso], algoritmo="UCS"), esp)
+    fila = df.iloc[0]
+    assert fila["Frontera (g, nodo)"] == "[(2, B), (9, C), (0.5, D)]"
+    assert fila["Mejores costos"] == "A: 0, B: 9, C: 0.3"
+    # Un número suelto no se convierte en texto: la columna sigue siendo numérica.
+    assert fila["g"] == 9.0 and isinstance(fila["g"], float)
+
+
+def test_las_tablas_de_ucs_se_serializan_con_arrow():
+    import pyarrow as pa
+
+    esp = _espacio("grafo_costos.json")
+    pasos = [
+        _paso(
+            i,
+            "A",
+            frontera_antes=[(float(i), "A")],
+            extra={
+                "g": float(i),
+                "mejor_costo": {"A": 0.0},
+                "Mejoras": "",
+                "Vecinos con nuevo costo": {},
+            },
+        )
+        for i in range(3)
+    ]
+    df, _ = pasos_a_dataframe(_resultado(pasos, algoritmo="UCS"), esp)
+    pa.Table.from_pandas(df)  # no debe lanzar
 
 
 def test_valores_por_defecto_de_los_dataclasses():
@@ -456,3 +559,26 @@ def test_resultado_final_en_laberinto():
     assert res.ruta == [(0, 0), (0, 1), (1, 1)]
     assert res.costo == 2.0
     assert res.expansiones == 3
+
+
+def test_resultado_final_interrumpida_no_afirma_que_no_haya_ruta():
+    esp = _espacio("grafo_costos.json")
+    notas = ["corte propio"]
+    res = resultado_final(
+        "X",
+        esp,
+        "Z",
+        encontrada=False,
+        padre={"A": None},
+        orden_expansion=["A"],
+        pasos=[],
+        generados=1,
+        notas=notas,
+        interrumpida=True,
+    )
+    assert res.encontrada is False
+    assert res.ruta is None and res.costo is None
+    assert res.notas == ["corte propio"]  # sin NOTA_SIN_RUTA: la búsqueda no se agotó
+    assert res.notas is not notas
+    assert res.expansiones == 1 and res.generados == 1
+

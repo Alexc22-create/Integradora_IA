@@ -63,23 +63,42 @@ _COLUMNAS_BASE = [
     "Visitados",
 ]
 
+# Columnas de UCS (diseño §6.3).
+_COLUMNAS_UCS = [
+    "Iteración",
+    "Frontera (g, nodo)",
+    "Nodo actual",
+    "g",
+    "Vecinos con nuevo costo",
+    "Mejoras",
+    "Mejores costos",
+]
+
 # Columnas de la tabla de cada algoritmo, en orden. Cada tarea de algoritmo añade
 # la suya. Un nombre que está en ``_CAMPOS_PASO`` se lee del campo del ``Paso``;
-# cualquier otro nombre se lee de ``Paso.extra`` con ese mismo nombre como clave.
+# cualquier otro nombre se lee de ``Paso.extra`` (con ese mismo nombre como clave, salvo
+# que ``_CLAVES_DE_EXTRA`` le dé otra).
 COLUMNAS_POR_ALGORITMO: dict[str, list[str]] = {
     "BFS": list(_COLUMNAS_BASE),
     "DFS": list(_COLUMNAS_BASE),
+    "UCS": list(_COLUMNAS_UCS),
 }
 
 # Columna de la tabla -> campo de ``Paso`` del que se lee.
 _CAMPOS_PASO = {
     "Iteración": "iteracion",
     "Frontera antes": "frontera_antes",
+    "Frontera (g, nodo)": "frontera_antes",  # UCS: la cola de prioridad, como (g, nodo) ordenados
     "Nodo actual": "actual",
     "Vecinos": "vecinos",
     "Agregados": "agregados",
     "Frontera después": "frontera_despues",
     "Visitados": "visitados",
+}
+
+# Columna de la tabla -> clave de ``Paso.extra`` cuando no se llaman igual.
+_CLAVES_DE_EXTRA = {
+    "Mejores costos": "mejor_costo",
 }
 
 
@@ -175,13 +194,17 @@ def resultado_final(
     pasos: list[Paso],
     generados: int,
     notas: list[str],
+    interrumpida: bool = False,
 ) -> ResultadoBusqueda:
     """Cierre común de una búsqueda que sí corrió: la ruta, su costo y el resultado.
 
     Si ``encontrada``, la ruta sale de seguir ``padre`` desde ``objetivo`` y su costo
     es el de sus aristas en ``espacio``. Si no, no hay ruta ni costo y se añade
-    ``NOTA_SIN_RUTA`` al final de las notas. Las expansiones son las de
-    ``orden_expansion``. No modifica ``notas`` ni comparte la lista con el resultado.
+    ``NOTA_SIN_RUTA`` al final de las notas, salvo que la búsqueda haya quedado
+    ``interrumpida`` antes de agotar la frontera (UCS con un costo negativo): entonces
+    no se sabe si existe ruta y la nota que explica el corte ya va en ``notas``. Las
+    expansiones son las de ``orden_expansion``. No modifica ``notas`` ni comparte la
+    lista con el resultado.
     """
     if encontrada:
         ruta = reconstruir_ruta(padre, objetivo)
@@ -189,7 +212,7 @@ def resultado_final(
         notas = list(notas)
     else:
         ruta, costo = None, None
-        notas = notas + [NOTA_SIN_RUTA]
+        notas = list(notas) if interrumpida else notas + [NOTA_SIN_RUTA]
 
     return ResultadoBusqueda(
         algoritmo=algoritmo,
@@ -204,6 +227,14 @@ def resultado_final(
     )
 
 
+def formatear_numero(valor: float) -> str:
+    """Número como se muestra en tablas y notas: ``9.0`` -> ``9``, ``2.5`` -> ``2.5``.
+
+    Es el único lugar que decide cómo se escribe un costo dentro de un texto.
+    """
+    return f"{valor:g}"
+
+
 def _es_celda(valor: object) -> bool:
     """Un estado de laberinto: ``(fila, columna)`` con dos enteros."""
     return (
@@ -214,19 +245,34 @@ def _es_celda(valor: object) -> bool:
 
 
 def _texto(valor: object, espacio: EspacioBusqueda) -> str:
-    """Texto de un elemento: estados por su nombre, listas como ``[B, C]``."""
+    """Texto de un elemento: estados por su nombre, listas como ``[B, C]``.
+
+    Los números decimales que van dentro de listas, tuplas y diccionarios se
+    escriben con ``formatear_numero`` (``(2.0, B)`` -> ``(2, B)``) y un diccionario
+    como ``A: 0, B: 2``, en el orden en que se insertó.
+    """
     if isinstance(valor, list):
         return "[" + ", ".join(_texto(elemento, espacio) for elemento in valor) + "]"
     if _es_celda(valor):
         return espacio.nombre(valor)
     if isinstance(valor, tuple):  # p. ej. (g, nodo) en la frontera de UCS
         return "(" + ", ".join(_texto(elemento, espacio) for elemento in valor) + ")"
+    if isinstance(valor, dict):  # p. ej. el mejor costo conocido de cada nodo en UCS
+        return ", ".join(
+            f"{_texto(clave, espacio)}: {_texto(elemento, espacio)}"
+            for clave, elemento in valor.items()
+        )
+    if isinstance(valor, float):
+        return formatear_numero(valor)
     return str(valor)
 
 
 def _celda(valor: object, espacio: EspacioBusqueda) -> object:
-    """Valor de una celda de la tabla: las listas y tuplas pasan a texto; el resto se deja igual."""
-    if isinstance(valor, (list, tuple)):
+    """Valor de una celda de la tabla: listas, tuplas y diccionarios pasan a texto.
+
+    Un número suelto se deja igual, para que su columna siga siendo numérica.
+    """
+    if isinstance(valor, (list, tuple, dict)):
         return _texto(valor, espacio)
     return valor
 
@@ -255,7 +301,7 @@ def pasos_a_dataframe(
             if columna in _CAMPOS_PASO:
                 valor = getattr(paso, _CAMPOS_PASO[columna])
             else:
-                valor = paso.extra.get(columna)
+                valor = paso.extra.get(_CLAVES_DE_EXTRA.get(columna, columna))
             fila[columna] = _celda(valor, espacio)
         filas.append(fila)
     return pd.DataFrame(filas, columns=columnas), len(res.pasos) > max_filas

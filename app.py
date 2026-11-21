@@ -1,4 +1,4 @@
-"""Aplicación Streamlit: búsqueda en grafos, árboles y laberintos (etapa 1: BFS y DFS).
+"""Aplicación Streamlit: búsqueda en grafos, árboles y laberintos (etapa 1: BFS, DFS y UCS).
 
 Este archivo solo orquesta la pantalla; ningún algoritmo vive aquí. Cada bloque de la
 pantalla es una función pequeña, para que las etapas siguientes (más algoritmos, sistema
@@ -342,13 +342,22 @@ def mostrar_vista_previa(problema: ProblemaLaberinto, inicio: Extremo, objetivo:
         st.pyplot(dibujar_laberinto(problema, None, inicio, objetivo))
 
 
-def opciones_de_algoritmos(espacio: EspacioBusqueda, objetivo: Extremo) -> list[str]:
+def tiene_costos_negativos(problema: ProblemaDeBusqueda) -> bool:
+    """El problema es un grafo con alguna arista de costo negativo (un laberinto no las tiene)."""
+    return isinstance(problema, ProblemaGrafo) and problema.tiene_costos_negativos
+
+
+def opciones_de_algoritmos(
+    espacio: EspacioBusqueda, objetivo: Extremo, costos_negativos: bool
+) -> list[str]:
     """Algoritmos del registro que se pueden ejecutar: los que no necesitan h(n) y los que sí
-    cuando el espacio la tiene para ``objetivo``."""
+    cuando el espacio la tiene para ``objetivo``; con ``costos_negativos`` se quitan además
+    los que solo son correctos con costos no negativos (UCS, Greedy y A*)."""
     return [
         nombre
         for nombre, algoritmo in ALGORITMOS.items()
-        if not algoritmo.requiere_heuristica or espacio.tiene_heuristica(objetivo)
+        if (not algoritmo.requiere_heuristica or espacio.tiene_heuristica(objetivo))
+        and not (costos_negativos and algoritmo.requiere_costos_no_negativos)
     ]
 
 
@@ -485,7 +494,8 @@ def pantalla_de_busqueda(archivo: str, problema: ProblemaDeBusqueda) -> None:
     inicio, objetivo = elegir_extremos(archivo, problema)
     if isinstance(problema, ProblemaLaberinto):
         mostrar_vista_previa(problema, inicio, objetivo)
-    algoritmos = elegir_algoritmos(archivo, opciones_de_algoritmos(espacio, objetivo))
+    opciones = opciones_de_algoritmos(espacio, objetivo, tiene_costos_negativos(problema))
+    algoritmos = elegir_algoritmos(archivo, opciones)
 
     incidencias = validar_seleccion(problema, inicio, objetivo)
     mostrar_incidencias(incidencias)

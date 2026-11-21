@@ -13,6 +13,7 @@ from typing import Callable
 from integradora.busqueda.bfs import bfs
 from integradora.busqueda.dfs import dfs
 from integradora.busqueda.resultado import ResultadoBusqueda
+from integradora.busqueda.ucs import ucs
 
 
 @dataclass(frozen=True)
@@ -21,14 +22,18 @@ class Algoritmo:
 
     ``requiere_heuristica`` indica si necesita h(n) (Greedy y A*) y, por tanto,
     solo se puede ejecutar si el espacio la tiene para el objetivo.
+    ``requiere_costos_no_negativos`` indica si solo es correcto sin aristas de costo
+    negativo (UCS, Greedy y A*): la interfaz no lo ofrece en un grafo que las tiene.
     """
 
     nombre: str
     funcion: Callable[..., ResultadoBusqueda]
     requiere_heuristica: bool
+    requiere_costos_no_negativos: bool = False
 
 
 ALGORITMOS: dict[str, Algoritmo] = {
     "BFS": Algoritmo("BFS", bfs, False),
     "DFS": Algoritmo("DFS", dfs, False),
+    "UCS": Algoritmo("UCS", ucs, False, True),
 }

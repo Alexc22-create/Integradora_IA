@@ -22,6 +22,23 @@ def espacio_grafo(adyacencia: dict[str, list[str]]) -> EspacioBusqueda:
     return crear_espacio(problema)
 
 
+def espacio_grafo_con_costos(adyacencia: dict[str, dict[str, float]]) -> EspacioBusqueda:
+    """Espacio de un grafo dirigido con costos, a partir de ``{origen: {destino: costo}}``.
+
+    No valida los costos: sirve también para construir a propósito costos negativos.
+    """
+    problema = ProblemaGrafo(
+        adyacencia={
+            origen: {destino: float(costo) for destino, costo in destinos.items()}
+            for origen, destinos in adyacencia.items()
+        },
+        dirigido=True,
+        ponderado=True,
+        tipo="grafo",
+    )
+    return crear_espacio(problema)
+
+
 def espacio_laberinto(matriz: list[list[int]]) -> EspacioBusqueda:
     """Espacio de un laberinto a partir de su matriz (0 libre, 1 pared)."""
     return crear_espacio(ProblemaLaberinto(matriz=matriz))

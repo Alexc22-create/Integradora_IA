@@ -12,9 +12,14 @@ orden de visita, el padre de cada nodo y la reconstrucción de la ruta).
 (Semana 6, clase 2), que sigue las mismas reglas con una pila LIFO en lugar de
 una fila.
 
+``ucs_clase`` es la función ``ucs`` de ``semana_6_clase_3_ucs.py`` (Semana 6,
+clase 3): cola de prioridad con ``heapq`` de pares ``(costo, nodo)``, mejor
+costo conocido de cada nodo y entradas obsoletas que se ignoran.
+
 Este módulo no importa el notebook ni la aplicación: así las pruebas comparan
 la aplicación contra el código de clase y no contra sí misma.
 """
+import heapq
 from collections import deque
 
 
@@ -142,5 +147,107 @@ def dfs_clase(inicio: str, objetivo: str, grafo: dict[str, list[str]]) -> list[d
                 "Frontera después": _texto(pila),
             }
         )
+
+    return filas
+
+
+def ucs_clase(inicio: str, objetivo: str, grafo: dict[str, dict[str, int]]) -> list[dict]:
+    """Filas de la tabla de iteraciones del ``ucs`` de clase.
+
+    ``grafo`` es el del archivo JSON, ``{nodo: {vecino: costo}}`` (el notebook lo
+    escribe como ``{nodo: [(vecino, costo), ...]}``; el orden de los vecinos es el
+    mismo). Los costos son enteros, igual que en el notebook, así que se imprimen
+    sin decimales sin formato especial.
+
+    Una fila por cada iteración que de verdad procesa un nodo (las entradas
+    obsoletas no son filas: el notebook las imprime y repite la misma iteración).
+    Cada fila tiene las llaves:
+
+    - ``Iteración``, ``Frontera (g, nodo)`` (``sorted(frontera)`` antes de extraer,
+      como ``[(0, A), (5, C)]``), ``Nodo actual`` y ``g``;
+    - ``Vecinos con nuevo costo`` (``A: 10, E: 6``: el costo hacia cada vecino),
+      ``Mejoras`` (los vecinos descubiertos o mejorados: ``E: 9 → 6, F: 7``) y
+      ``Mejores costos`` (``mejor_costo`` tras expandir: ``A: 0, B: 2``);
+    - ``Ignoradas``: los ``Entrada ignorada: E con costo 9`` que el notebook imprimió
+      justo antes de esta fila.
+
+    En la fila del objetivo ``Vecinos con nuevo costo``, ``Mejoras`` y
+    ``Mejores costos`` valen ``None`` porque el notebook sale antes de imprimirlos.
+    Las entradas obsoletas que queden tras la última fila (frontera agotada sin
+    llegar al objetivo) no se devuelven.
+    """
+    filas = []
+
+    # Cola de prioridad: (costo_acumulado, nodo)
+    frontera = [(0, inicio)]
+
+    # Mejor costo conocido para cada nodo
+    mejor_costo = {inicio: 0}
+
+    iteracion = 0
+    ignoradas = []
+
+    while len(frontera) > 0:
+        # "Cola de prioridad antes de extraer"
+        frontera_antes = (
+            "[" + ", ".join(f"({costo}, {nodo})" for costo, nodo in sorted(frontera)) + "]"
+        )
+
+        # Extraer el nodo con MENOR costo acumulado
+        costo_actual, actual = heapq.heappop(frontera)
+
+        # Ignorar entradas antiguas que ya no representen el mejor costo conocido
+        if costo_actual > mejor_costo[actual]:
+            ignoradas.append(f"Entrada ignorada: {actual} con costo {costo_actual}")
+            continue
+
+        # Comprobar objetivo: el notebook sale sin expandirlo
+        if actual == objetivo:
+            filas.append(
+                {
+                    "Iteración": iteracion,
+                    "Frontera (g, nodo)": frontera_antes,
+                    "Nodo actual": actual,
+                    "g": costo_actual,
+                    "Vecinos con nuevo costo": None,
+                    "Mejoras": None,
+                    "Mejores costos": None,
+                    "Ignoradas": ignoradas,
+                }
+            )
+            break
+
+        nuevos_costos = []
+        mejoras = []
+        for vecino, costo_arista in grafo[actual].items():
+            nuevo_costo = costo_actual + costo_arista
+            nuevos_costos.append(f"{vecino}: {nuevo_costo}")
+
+            # Si es la primera vez que vemos el nodo o encontramos una ruta más barata
+            if vecino not in mejor_costo or nuevo_costo < mejor_costo[vecino]:
+                costo_anterior = mejor_costo.get(vecino, None)
+                mejor_costo[vecino] = nuevo_costo
+                heapq.heappush(frontera, (nuevo_costo, vecino))
+                if costo_anterior is None:
+                    mejoras.append(f"{vecino}: {nuevo_costo}")
+                else:
+                    mejoras.append(f"{vecino}: {costo_anterior} → {nuevo_costo}")
+
+        filas.append(
+            {
+                "Iteración": iteracion,
+                "Frontera (g, nodo)": frontera_antes,
+                "Nodo actual": actual,
+                "g": costo_actual,
+                "Vecinos con nuevo costo": ", ".join(nuevos_costos),
+                "Mejoras": ", ".join(mejoras),
+                "Mejores costos": ", ".join(
+                    f"{nodo}: {costo}" for nodo, costo in mejor_costo.items()
+                ),
+                "Ignoradas": ignoradas,
+            }
+        )
+        ignoradas = []
+        iteracion += 1
 
     return filas
