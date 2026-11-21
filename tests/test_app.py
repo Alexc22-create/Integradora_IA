@@ -1,0 +1,901 @@
+"""Pruebas de la interfaz Streamlit (``app.py``) con ``AppTest``.
+
+``app.py`` llama a ``main()`` a nivel de módulo, así que no se puede importar sin
+ejecutarla: las pruebas de funciones sueltas (``markdown_seguro``, ``nombre_unico``...)
+cargan el módulo con ``cargar_app_sin_ejecutar``, que le quita esa llamada final.
+Todo lo demás se prueba de punta a punta con ``AppTest.from_file``.
+
+Un error inesperado de la app se muestra como ``st.error`` y no como excepción, así
+que las pruebas del camino feliz exigen también ``len(at.error) == 0``.
+"""
+import ast
+import re
+from pathlib import Path
+
+import pyarrow as pa
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from integradora.busqueda import ALGORITMOS, Algoritmo
+from integradora.busqueda.bfs import bfs
+from integradora.busqueda.espacio import crear_espacio
+from integradora.busqueda.resultado import pasos_a_dataframe
+from integradora.datos.cargador import cargar_ejemplo, cargar_texto, listar_ejemplos
+from integradora.datos.modelos import (
+    Incidencia,
+    ProblemaGrafo,
+    ProblemaLaberinto,
+    ProblemaOptimizacion,
+    ResultadoCarga,
+)
+
+RUTA_APP = Path(__file__).resolve().parents[1] / "app.py"
+NINGUNO = "(ninguno)"
+RUTA_A_H = "Ruta: A → B → E → H"
+
+
+# ---------------------------------------------------------------------------
+# Ayudas
+# ---------------------------------------------------------------------------
+
+def nueva_app(archivos: dict[str, ResultadoCarga] | None = None) -> AppTest:
+    """App ya ejecutada una vez; ``archivos`` simula los archivos subidos."""
+    at = AppTest.from_file(str(RUTA_APP), default_timeout=30)
+    if archivos is not None:
+        at.session_state["archivos"] = archivos
+    return at.run()
+
+
+def elegir_archivo(at: AppTest, nombre: str) -> AppTest:
+    at.selectbox(key="archivo").select(nombre)
+    return at.run()
+
+
+def botones_ejecutar(at: AppTest) -> list:
+    return [boton for boton in at.button if boton.label == "Ejecutar"]
+
+
+def ejecutar(at: AppTest) -> AppTest:
+    botones = botones_ejecutar(at)
+    assert len(botones) == 1, "debe haber exactamente un botón Ejecutar"
+    botones[0].click()
+    return at.run()
+
+
+def elegir_nodos(at: AppTest, archivo: str, inicio: str, objetivo: str) -> AppTest:
+    at.selectbox(key=f"inicio::{archivo}").select(inicio)
+    at.selectbox(key=f"objetivo::{archivo}").select(objetivo)
+    return at.run()
+
+
+def textos_markdown(at: AppTest) -> list[str]:
+    """Todo texto que Streamlit interpreta como markdown (para revisar el escapado)."""
+    tipos = ("markdown", "caption", "success", "info", "warning", "error",
+             "subheader", "header", "title")
+    return [elemento.value for tipo in tipos for elemento in getattr(at, tipo)]
+
+
+def claves_de_widgets(at: AppTest) -> set[str]:
+    tipos = ("selectbox", "number_input", "multiselect")
+    return {widget.key for tipo in tipos for widget in at.get(tipo) if widget.key}
+
+
+def cargar_app_sin_ejecutar() -> dict:
+    """Namespace de ``app.py`` ejecutado sin su ``main()`` final (ver el docstring del módulo)."""
+    arbol = ast.parse(RUTA_APP.read_text(encoding="utf-8"))
+    arbol.body = [nodo for nodo in arbol.body if not _es_llamada_a_main(nodo)]
+    namespace = {"__name__": "app_bajo_prueba", "__file__": str(RUTA_APP)}
+    exec(compile(arbol, str(RUTA_APP), "exec"), namespace)
+    return namespace
+
+
+def _es_llamada_a_main(nodo: ast.stmt) -> bool:
+    return (
+        isinstance(nodo, ast.Expr)
+        and isinstance(nodo.value, ast.Call)
+        and isinstance(nodo.value.func, ast.Name)
+        and nodo.value.func.id == "main"
+    )
+
+
+def desescapar(texto: str) -> str:
+    """Lo que CommonMark muestra de ``texto``: quita la barra de todo signo ASCII escapado."""
+    return re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", texto)
+
+
+# ---------------------------------------------------------------------------
+# Las cuatro pruebas del brief
+# ---------------------------------------------------------------------------
+
+def test_ejemplo_grafo_ejecuta_bfs_y_dfs():
+    at = nueva_app()
+    elegir_archivo(at, "grafo_lista.json")
+    elegir_nodos(at, "grafo_lista.json", "A", "H")
+    ejecutar(at)
+
+    assert not at.exception
+    assert len(at.error) == 0
+    assert RUTA_A_H in [exito.value for exito in at.success]
+    assert len(at.dataframe) >= 2
+    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS"]
+
+
+def test_cambio_de_archivo_no_arrastra_estado():
+    at = nueva_app()
+    elegir_archivo(at, "grafo_lista.json")
+    elegir_nodos(at, "grafo_lista.json", "A", "H")
+    ejecutar(at)
+    assert len(at.dataframe) == 2
+
+    elegir_archivo(at, "laberinto_clase.json")
+    assert not at.exception
+    claves = claves_de_widgets(at)
+    assert "inicio::grafo_lista.json" not in claves
+    assert "objetivo::grafo_lista.json" not in claves
+    assert "algoritmos::grafo_lista.json" not in claves
+    assert {"inicio_fila::laberinto_clase.json", "objetivo_col::laberinto_clase.json"} <= claves
+    # ni la tabla ni la ruta de otro archivo
+    assert len(at.dataframe) == 0
+    assert len(at.success) == 0
+
+    elegir_archivo(at, "grafo_lista.json")
+    assert not at.exception
+    # El estado de los widgets del otro archivo no se conserva: otra vez sin elegir.
+    assert [error.value.count("Falta elegir") for error in at.error] == [1, 1]
+    assert "inicio::grafo_lista.json" in claves_de_widgets(at)
+    assert at.selectbox(key="inicio::grafo_lista.json").value is None
+    assert len(at.dataframe) == 0
+
+    elegir_nodos(at, "grafo_lista.json", "A", "H")
+    ejecutar(at)
+    assert not at.exception
+    assert RUTA_A_H in [exito.value for exito in at.success]
+
+
+def test_archivo_invalido_sin_traceback():
+    at = nueva_app({"malo.json": cargar_texto("{}")})
+    elegir_archivo(at, "malo.json")
+
+    assert not at.exception
+    assert len(at.error) > 0
+    assert botones_ejecutar(at) == []
+    assert len(at.dataframe) == 0
+
+
+def test_seleccion_invalida_bloquea():
+    at = nueva_app()
+    elegir_archivo(at, "laberinto_notas.json")
+    at.number_input(key="inicio_fila::laberinto_notas.json").set_value(0)
+    at.number_input(key="inicio_col::laberinto_notas.json").set_value(2)
+    at.run()
+
+    assert not at.exception
+    assert any("pared" in error.value for error in at.error)
+    (boton,) = botones_ejecutar(at)
+    assert boton.disabled
+    assert len(at.dataframe) == 0
+    assert len(at.success) == 0
+
+
+# ---------------------------------------------------------------------------
+# markdown_seguro y nombre_unico (ruling N)
+# ---------------------------------------------------------------------------
+
+CASOS_DE_ESCAPADO = [
+    # Los nombres corrientes quedan igual.
+    ("A", "A"),
+    ("Ñandú", "Ñandú"),
+    ("con espacio", "con espacio"),
+    ("x12", "x12"),
+    ("(0, 0)", "(0, 0)"),
+    ("Ruta: A", "Ruta: A"),
+    # Lo que Streamlit interpretaría como matemática, énfasis, enlaces, código, etc.
+    ("$\\foo$", "\\$\\\\foo\\$"),
+    ("**x**", "\\*\\*x\\*\\*"),
+    ("_a_", "\\_a\\_"),
+    ("[a](http://x)", "\\[a\\](http\\://x)"),
+    ("`code`", "\\`code\\`"),
+    ("<b>x</b>", "\\<b\\>x\\</b\\>"),
+    ("# titulo", "\\# titulo"),
+    ("a|b", "a\\|b"),
+    ("~~tachado~~", "\\~\\~tachado\\~\\~"),
+    ("&amp;", "\\&amp;"),
+    (":red[hola]", "\\:red\\[hola\\]"),
+    ("a\\b", "a\\\\b"),
+    # Un salto de línea en un nombre no puede abrir otro bloque.
+    ("a\nb", "a b"),
+    ("a\r\n- b", "a - b"),
+    ("a\n\n\nb", "a b"),
+    ("a\vb", "a b"),
+    ("a\fb", "a b"),
+    ("a" + chr(0x85) + "b", "a b"),
+    ("a" + chr(0x2028) + "b", "a b"),
+    ("a" + chr(0x2029) + "b", "a b"),
+    # Marcas de lista al inicio del texto.
+    ("- x", "\\- x"),
+    ("+ x", "\\+ x"),
+    ("1. x", "1\\. x"),
+    ("2) x", "2\\) x"),
+    # Lo que no es texto también se muestra.
+    (5, "5"),
+    (None, "None"),
+    ("", ""),
+]
+
+
+@pytest.mark.parametrize("texto, esperado", CASOS_DE_ESCAPADO)
+def test_markdown_seguro_contrato(texto, esperado):
+    markdown_seguro = cargar_app_sin_ejecutar()["markdown_seguro"]
+    assert markdown_seguro(texto) == esperado
+
+
+def test_markdown_seguro_conserva_todo_el_texto():
+    """Con cualquier signo ASCII, lo que se ve (sin las barras) es el texto original."""
+    markdown_seguro = cargar_app_sin_ejecutar()["markdown_seguro"]
+    for codigo in range(32, 127):
+        for plantilla in ("{}", "a{}b", "{}{}", "{} x", "Ruta: {}"):
+            texto = plantilla.format(chr(codigo), chr(codigo))
+            seguro = markdown_seguro(texto)
+            assert desescapar(seguro) == texto, (texto, seguro)
+            assert "\n" not in seguro
+
+
+def test_nombre_unico():
+    nombre_unico = cargar_app_sin_ejecutar()["nombre_unico"]
+    assert nombre_unico("g.json", set()) == "g.json"
+    assert nombre_unico("g.json", {"otro.json"}) == "g.json"
+    assert nombre_unico("g.json", {"g.json"}) == "g (2).json"
+    assert nombre_unico("g.json", {"g.json", "g (2).json"}) == "g (3).json"
+    assert nombre_unico("sin_extension", {"sin_extension"}) == "sin_extension (2)"
+
+
+def test_opciones_de_algoritmos_filtra_por_heuristica(monkeypatch):
+    modulo = cargar_app_sin_ejecutar()
+    monkeypatch.setitem(modulo["ALGORITMOS"], "Heur", Algoritmo("Heur", bfs, True))
+    opciones = modulo["opciones_de_algoritmos"]
+
+    extendido = crear_espacio(cargar_ejemplo("grafo_extendido.json").problema)  # h hacia H
+    assert opciones(extendido, "H") == ["BFS", "DFS", "Heur"]
+    assert opciones(extendido, "G") == ["BFS", "DFS"]
+    assert opciones(extendido, None) == ["BFS", "DFS"]
+    sin_h = crear_espacio(cargar_ejemplo("grafo_lista.json").problema)
+    assert opciones(sin_h, "H") == ["BFS", "DFS"]
+    laberinto = crear_espacio(cargar_ejemplo("laberinto_notas.json").problema)
+    assert opciones(laberinto, (3, 3)) == ["BFS", "DFS", "Heur"]  # Manhattan siempre
+
+
+def test_app_llama_a_main_al_final():
+    arbol = ast.parse(RUTA_APP.read_text(encoding="utf-8"))
+    assert _es_llamada_a_main(arbol.body[-1])
+
+
+# ---------------------------------------------------------------------------
+# Pantalla de inicio, selección de archivo y valores por defecto (ruling P)
+# ---------------------------------------------------------------------------
+
+def test_sin_archivo_muestra_ayuda():
+    at = nueva_app()
+    assert not at.exception
+    assert at.selectbox(key="archivo").value == NINGUNO
+    assert at.selectbox(key="archivo").options[0] == NINGUNO
+    assert set(listar_ejemplos()) <= set(at.selectbox(key="archivo").options)
+    assert len(at.info) == 1
+    assert botones_ejecutar(at) == []
+
+
+@pytest.mark.parametrize(
+    "archivo, descripcion",
+    [
+        ("grafo_lista.json", "Grafo no dirigido sin costos: 8 nodos y 10 aristas."),
+        ("grafo_costos.json", "Grafo no dirigido con costos: 8 nodos y 10 aristas."),
+        ("arbol_dirigido.json", "Árbol dirigido sin costos: 4 nodos y 3 aristas."),
+        ("laberinto_clase.json", "Laberinto de 10 filas por 12 columnas."),
+    ],
+)
+def test_el_resumen_dice_que_se_detecto(archivo, descripcion):
+    at = nueva_app()
+    elegir_archivo(at, archivo)
+    resumenes = [caption.value for caption in at.caption]
+    assert any(resumen.endswith(descripcion) for resumen in resumenes), resumenes
+
+
+def test_el_resumen_usa_el_singular():
+    at = nueva_app({"solo.json": cargar_texto('{"A": []}')})
+    elegir_archivo(at, "solo.json")
+    assert any("1 nodo y 0 aristas" in caption.value for caption in at.caption)
+
+
+def test_grafo_sin_inicio_ni_objetivo_no_preselecciona_nada():
+    at = nueva_app()
+    elegir_archivo(at, "grafo_lista.json")
+    assert at.selectbox(key="inicio::grafo_lista.json").value is None
+    assert at.selectbox(key="objetivo::grafo_lista.json").value is None
+    assert len(at.error) > 0  # "falta elegir"
+    (boton,) = botones_ejecutar(at)
+    assert boton.disabled
+    assert len(at.dataframe) == 0
+
+
+def test_grafo_con_inicio_y_objetivo_en_el_archivo_los_preselecciona():
+    at = nueva_app()
+    elegir_archivo(at, "grafo_extendido.json")
+    assert at.selectbox(key="inicio::grafo_extendido.json").value == "A"
+    assert at.selectbox(key="objetivo::grafo_extendido.json").value == "H"
+    assert len(at.error) == 0
+    (boton,) = botones_ejecutar(at)
+    assert not boton.disabled
+
+
+def test_laberinto_sin_inicio_ni_objetivo_usa_las_esquinas():
+    at = nueva_app()
+    elegir_archivo(at, "laberinto_notas.json")  # 4 x 4
+    valores = {}
+    for nombre in ("inicio_fila", "inicio_col", "objetivo_fila", "objetivo_col"):
+        entrada = at.number_input(key=f"{nombre}::laberinto_notas.json")
+        valores[nombre] = entrada.value
+        assert type(entrada.value) is int
+        assert (entrada.min, entrada.step) == (0, 1)
+        assert entrada.max == 3
+    assert valores == {"inicio_fila": 0, "inicio_col": 0, "objetivo_fila": 3, "objetivo_col": 3}
+    assert len(at.error) == 0
+
+    ejecutar(at)
+    assert not at.exception
+    assert len(at.error) == 0
+    assert any(exito.value.startswith("Ruta: (0, 0) → ") for exito in at.success)
+    assert len(at.dataframe) == 2
+
+
+def test_laberinto_con_inicio_y_objetivo_en_el_archivo_los_preselecciona():
+    at = nueva_app()
+    elegir_archivo(at, "laberinto_clase.json")  # 10 x 12, de (0, 0) a (9, 11)
+    assert at.number_input(key="inicio_fila::laberinto_clase.json").value == 0
+    assert at.number_input(key="inicio_col::laberinto_clase.json").value == 0
+    assert at.number_input(key="objetivo_fila::laberinto_clase.json").value == 9
+    assert at.number_input(key="objetivo_col::laberinto_clase.json").value == 11
+    assert at.number_input(key="objetivo_col::laberinto_clase.json").max == 11
+
+
+def test_laberinto_muestra_vista_previa_sin_resultados():
+    at = nueva_app()
+    elegir_archivo(at, "laberinto_clase.json")
+    assert len(at.get("image")) == 1  # solo la vista previa
+    ejecutar(at)
+    assert len(at.get("image")) == 3  # vista previa + una gráfica por algoritmo
+
+
+def test_extremos_del_archivo_fuera_del_laberinto_se_avisan_y_se_ignoran():
+    problema = ProblemaLaberinto(matriz=[[0, 0], [0, 0]], inicio=(5, 5), objetivo=(1, 1))
+    at = nueva_app({"fuera.json": ResultadoCarga(problema, [])})
+    elegir_archivo(at, "fuera.json")
+    assert not at.exception
+    assert at.number_input(key="inicio_fila::fuera.json").value == 0  # la esquina, no (5, 5)
+    assert at.number_input(key="objetivo_fila::fuera.json").value == 1  # este sí era válido
+    assert any("fuera del laberinto" in aviso.value for aviso in at.warning)
+
+
+def test_extremo_del_archivo_que_no_es_un_nodo_se_avisa_y_no_se_preselecciona():
+    problema = ProblemaGrafo(
+        adyacencia={"A": {"B": 1.0}, "B": {}}, dirigido=True, ponderado=False,
+        tipo="grafo", inicio="Z", objetivo="B",
+    )
+    at = nueva_app({"zeta.json": ResultadoCarga(problema, [])})
+    elegir_archivo(at, "zeta.json")
+    assert not at.exception
+    assert at.selectbox(key="inicio::zeta.json").value is None
+    assert at.selectbox(key="objetivo::zeta.json").value == "B"
+    assert any("Z" in aviso.value and "no existe" in aviso.value for aviso in at.warning)
+
+
+def test_una_celda_incompleta_es_none():
+    """Si Streamlit devolviera ``None`` por un campo vacío, se pide elegir y no se valida a medias."""
+    como_celda = cargar_app_sin_ejecutar()["_como_celda"]
+    assert como_celda(1, 2) == (1, 2)
+    assert como_celda(None, 2) is None
+    assert como_celda(1, None) is None
+    assert como_celda(None, None) is None
+
+
+def test_laberinto_de_una_celda_funciona():
+    at = nueva_app({"uno.json": ResultadoCarga(ProblemaLaberinto(matriz=[[0]]), [])})
+    elegir_archivo(at, "uno.json")
+    assert not at.exception
+    assert len(at.error) == 0
+    ejecutar(at)
+    assert not at.exception
+    assert "Ruta: (0, 0)" in [exito.value for exito in at.success]
+
+
+def test_laberinto_con_inicio_en_pared_se_ve_en_la_vista_previa_y_bloquea():
+    problema = ProblemaLaberinto(matriz=[[0, 1], [0, 0]], inicio=(0, 1), objetivo=(1, 1))
+    at = nueva_app({"pared.json": ResultadoCarga(problema, [])})
+    elegir_archivo(at, "pared.json")
+    assert any("pared" in error.value for error in at.error)
+    (boton,) = botones_ejecutar(at)
+    assert boton.disabled
+
+
+# ---------------------------------------------------------------------------
+# Carga: incidencias, optimización, archivos subidos
+# ---------------------------------------------------------------------------
+
+def test_archivo_con_advertencias_se_muestra_y_se_puede_ejecutar():
+    carga = cargar_texto('{"A": ["B"]}')  # B aparece solo como vecino: advertencia
+    assert carga.ok and any(i.severidad == "advertencia" for i in carga.incidencias)
+    at = nueva_app({"aviso.json": carga})
+    elegir_archivo(at, "aviso.json")
+    assert any("B" in aviso.value for aviso in at.warning)
+    elegir_nodos(at, "aviso.json", "A", "B")
+    ejecutar(at)
+    assert not at.exception
+    assert len(at.error) == 0
+    assert "Ruta: A → B" in [exito.value for exito in at.success]
+
+
+def test_errores_de_carga_muestran_mensaje_y_sugerencia():
+    at = nueva_app({"malo.json": cargar_texto("{}")})
+    elegir_archivo(at, "malo.json")
+    (error,) = at.error
+    assert "vacío" in error.value
+    assert "Sugerencia" in error.value
+
+
+@pytest.mark.parametrize(
+    "contenido",
+    [
+        "", "null", "[1, 2]", '{"A": 1}', '{"A": ["B"], "B": {"C": 1}}', "{",
+        '{"laberinto": [[0], [0, 0]]}',
+    ],
+)
+def test_archivos_hostiles_no_producen_traceback(contenido):
+    at = nueva_app({"hostil.json": cargar_texto(contenido)})
+    elegir_archivo(at, "hostil.json")
+    assert not at.exception
+    assert len(at.error) > 0
+    assert botones_ejecutar(at) == []
+
+
+def test_error_inesperado_muestra_un_mensaje_generico(monkeypatch):
+    def falla(nombre):
+        raise RuntimeError("falla de prueba")
+
+    monkeypatch.setattr("integradora.datos.cargador.cargar_ejemplo", falla)
+    at = nueva_app()
+    elegir_archivo(at, "grafo_lista.json")
+    assert not at.exception
+    (error,) = at.error
+    assert "inesperado" in error.value
+    assert "RuntimeError" in error.value
+    assert "falla de prueba" not in error.value
+    assert "Traceback" not in error.value
+
+
+def test_optimizacion_se_carga_sin_errores():
+    at = nueva_app()
+    elegir_archivo(at, "optimizacion_funcion.json")
+    assert not at.exception
+    assert len(at.error) == 0
+    assert len(at.dataframe) == 0
+
+
+def test_subir_un_archivo_lo_ofrece_y_se_ejecuta():
+    at = nueva_app()
+    at.file_uploader[0].set_value(
+        [("mi_grafo.json", b'{"A": ["B"], "B": ["C"], "C": []}', "application/json")]
+    )
+    at.run()
+    assert not at.exception
+    assert "mi_grafo.json" in at.selectbox(key="archivo").options
+    assert at.session_state["archivos"]["mi_grafo.json"].ok
+
+    elegir_archivo(at, "mi_grafo.json")
+    elegir_nodos(at, "mi_grafo.json", "A", "C")
+    ejecutar(at)
+    assert not at.exception
+    assert "Ruta: A → B → C" in [exito.value for exito in at.success]
+
+
+def test_subir_un_archivo_invalido_muestra_el_error_al_elegirlo():
+    at = nueva_app()
+    at.file_uploader[0].set_value([("roto.json", b'{"A": ', "application/json")]).run()
+    assert not at.exception
+    elegir_archivo(at, "roto.json")
+    assert not at.exception
+    assert any("JSON válido" in error.value for error in at.error)
+
+
+def test_subir_un_archivo_con_el_nombre_de_un_ejemplo_no_lo_pisa():
+    at = nueva_app()
+    propio = b'{"X": ["Y"], "Y": []}'
+    at.file_uploader[0].set_value([("grafo_lista.json", propio, "application/json")]).run()
+    assert not at.exception
+    opciones = at.selectbox(key="archivo").options
+    assert opciones.count("grafo_lista.json") == 1
+    assert "grafo_lista (2).json" in opciones
+
+    elegir_archivo(at, "grafo_lista.json")  # sigue siendo el ejemplo
+    assert "A" in at.selectbox(key="inicio::grafo_lista.json").options
+    elegir_archivo(at, "grafo_lista (2).json")  # el subido
+    assert at.selectbox(key="inicio::grafo_lista (2).json").options == ["X", "Y"]
+
+
+def test_dos_archivos_subidos_con_el_mismo_nombre_se_distinguen():
+    at = nueva_app()
+    at.file_uploader[0].set_value([
+        ("g.json", b'{"A": []}', "application/json"),
+        ("g.json", b'{"B": []}', "application/json"),
+    ]).run()
+    assert not at.exception
+    assert {"g.json", "g (2).json"} <= set(at.selectbox(key="archivo").options)
+    elegir_archivo(at, "g.json")
+    assert at.selectbox(key="inicio::g.json").options == ["A"]
+    elegir_archivo(at, "g (2).json")
+    assert at.selectbox(key="inicio::g (2).json").options == ["B"]
+
+
+def test_quitar_el_archivo_subido_lo_retira_de_la_lista():
+    at = nueva_app()
+    at.file_uploader[0].set_value([("tmp.json", b'{"A": []}', "application/json")]).run()
+    elegir_archivo(at, "tmp.json")
+    assert at.selectbox(key="archivo").value == "tmp.json"
+
+    at.file_uploader[0].clear().run()
+    assert not at.exception
+    assert "tmp.json" not in at.selectbox(key="archivo").options
+    assert at.selectbox(key="archivo").value == NINGUNO
+    assert "tmp.json" not in at.session_state["archivos"]
+
+
+def test_los_archivos_de_session_state_sobreviven_a_un_uploader_vacio():
+    at = nueva_app({"manual.json": cargar_texto('{"A": []}')})
+    at.run()
+    assert "manual.json" in at.selectbox(key="archivo").options
+
+
+def test_resubir_un_archivo_con_otro_contenido_descarta_los_resultados_viejos():
+    at = nueva_app()
+    at.file_uploader[0].set_value([("g.json", b'{"A": ["B"], "B": []}', "application/json")]).run()
+    elegir_archivo(at, "g.json")
+    elegir_nodos(at, "g.json", "A", "B")
+    ejecutar(at)
+    assert "Ruta: A → B" in [exito.value for exito in at.success]
+
+    nuevo = b'{"A": ["B"], "B": ["C"], "C": []}'
+    at.file_uploader[0].set_value([("g.json", nuevo, "application/json")]).run()
+    assert not at.exception
+    assert len(at.dataframe) == 0
+    assert "ultima_ejecucion" not in at.session_state
+
+
+# ---------------------------------------------------------------------------
+# Ejecución, resultados y persistencia (ruling O)
+# ---------------------------------------------------------------------------
+
+def test_la_ultima_ejecucion_vive_en_un_solo_hueco():
+    at = nueva_app()
+    elegir_archivo(at, "grafo_lista.json")
+    elegir_nodos(at, "grafo_lista.json", "A", "H")
+    ejecutar(at)
+
+    ultima = at.session_state["ultima_ejecucion"]
+    assert set(ultima) == {"archivo", "firma", "resultados"}
+    assert ultima["archivo"] == "grafo_lista.json"
+    assert ultima["firma"] == ("A", "H", ("BFS", "DFS"))
+    assert list(ultima["resultados"]) == ["BFS", "DFS"]
+    assert ultima["resultados"]["BFS"].ruta == ["A", "B", "E", "H"]
+
+
+def test_los_resultados_sobreviven_a_otro_rerun_y_no_se_muestran_obsoletos():
+    at = nueva_app()
+    elegir_archivo(at, "grafo_lista.json")
+    elegir_nodos(at, "grafo_lista.json", "A", "H")
+    ejecutar(at)
+    assert len(at.dataframe) == 2
+
+    at.run()  # un rerun cualquiera (lo que causaría otro widget)
+    assert not at.exception
+    assert len(at.dataframe) == 2
+    assert RUTA_A_H in [exito.value for exito in at.success]
+
+    at.selectbox(key="objetivo::grafo_lista.json").select("G").run()  # firma distinta
+    assert len(at.dataframe) == 0
+    assert len(at.success) == 0
+    assert len(at.error) == 0
+
+    at.selectbox(key="objetivo::grafo_lista.json").select("H").run()  # vuelve a coincidir
+    assert len(at.dataframe) == 2
+
+    at.multiselect(key="algoritmos::grafo_lista.json").unselect("DFS").run()  # otra firma
+    assert len(at.dataframe) == 0
+
+
+def test_ejecutar_sobrescribe_el_hueco():
+    at = nueva_app()
+    elegir_archivo(at, "grafo_lista.json")
+    elegir_nodos(at, "grafo_lista.json", "A", "H")
+    ejecutar(at)
+    elegir_nodos(at, "grafo_lista.json", "A", "G")
+    assert len(at.dataframe) == 0
+    ejecutar(at)
+
+    assert at.session_state["ultima_ejecucion"]["firma"] == ("A", "G", ("BFS", "DFS"))
+    rutas = [exito.value for exito in at.success]
+    assert rutas
+    assert all(ruta.startswith("Ruta: A → ") and ruta.endswith(" → G") for ruta in rutas)
+    assert RUTA_A_H not in rutas
+    elegir_nodos(at, "grafo_lista.json", "A", "H")
+    assert len(at.dataframe) == 0  # el hueco ya es el de G
+
+
+def test_los_resultados_de_un_archivo_no_aparecen_en_otro_con_la_misma_seleccion():
+    at = nueva_app()
+    elegir_archivo(at, "grafo_lista.json")
+    elegir_nodos(at, "grafo_lista.json", "A", "H")
+    ejecutar(at)
+    assert len(at.dataframe) == 2
+
+    elegir_archivo(at, "grafo_costos.json")  # también tiene los nodos A..H
+    elegir_nodos(at, "grafo_costos.json", "A", "H")  # misma firma que la corrida anterior
+    assert at.session_state["ultima_ejecucion"]["archivo"] == "grafo_lista.json"
+    assert len(at.dataframe) == 0
+    assert len(at.success) == 0
+
+
+def test_los_algoritmos_siempre_van_en_el_orden_del_registro():
+    at = nueva_app()
+    elegir_archivo(at, "grafo_lista.json")
+    elegir_nodos(at, "grafo_lista.json", "A", "H")
+    at.multiselect(key="algoritmos::grafo_lista.json").set_value(["DFS", "BFS"]).run()
+    ejecutar(at)
+
+    assert at.session_state["ultima_ejecucion"]["firma"][2] == ("BFS", "DFS")
+    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS"]
+    assert len(at.dataframe) == 2
+
+
+def test_un_solo_algoritmo_y_cero_algoritmos():
+    at = nueva_app()
+    elegir_archivo(at, "grafo_lista.json")
+    elegir_nodos(at, "grafo_lista.json", "A", "H")
+    at.multiselect(key="algoritmos::grafo_lista.json").unselect("DFS").run()
+    ejecutar(at)
+    assert [pestana.label for pestana in at.tabs] == ["BFS"]
+    assert len(at.dataframe) == 1
+
+    at.multiselect(key="algoritmos::grafo_lista.json").unselect("BFS").run()
+    assert not at.exception
+    assert len(at.warning) == 1
+    assert "al menos un algoritmo" in at.warning[0].value
+    (boton,) = botones_ejecutar(at)
+    assert boton.disabled
+    assert len(at.dataframe) == 0
+
+
+def test_objetivo_inalcanzable_no_es_un_error():
+    at = nueva_app()
+    elegir_archivo(at, "arbol_dirigido.json")
+    elegir_nodos(at, "arbol_dirigido.json", "x3", "x0")  # el árbol es dirigido: sin camino
+    ejecutar(at)
+    assert not at.exception
+    assert len(at.error) == 0
+    assert len(at.success) == 0
+    assert any("No existe ruta" in aviso.value for aviso in at.warning)
+    assert len(at.dataframe) == 2
+
+
+def test_inicio_igual_al_objetivo_se_ejecuta():
+    at = nueva_app()
+    elegir_archivo(at, "grafo_lista.json")
+    elegir_nodos(at, "grafo_lista.json", "C", "C")
+    ejecutar(at)
+    assert not at.exception
+    assert "Ruta: C" in [exito.value for exito in at.success]
+
+
+def test_las_opciones_de_algoritmos_siguen_al_objetivo(monkeypatch):
+    monkeypatch.setitem(ALGORITMOS, "Heur", Algoritmo("Heur", bfs, True))
+    at = nueva_app()
+    elegir_archivo(at, "grafo_extendido.json")  # h declarada solo hacia H
+    clave = "algoritmos::grafo_extendido.json"
+    assert at.multiselect(key=clave).options == ["BFS", "DFS", "Heur"]
+    assert at.multiselect(key=clave).value == ["BFS", "DFS", "Heur"]  # por defecto, todas
+
+    at.selectbox(key="objetivo::grafo_extendido.json").select("G").run()
+    assert not at.exception
+    assert at.multiselect(key=clave).options == ["BFS", "DFS"]
+
+    elegir_archivo(at, "grafo_lista.json")  # sin heurística
+    assert at.multiselect(key="algoritmos::grafo_lista.json").options == ["BFS", "DFS"]
+
+
+def test_un_algoritmo_que_falla_no_oculta_a_los_demas(monkeypatch):
+    def roto(espacio, inicio, objetivo, registrar=True):
+        raise RuntimeError("falla de prueba")
+
+    monkeypatch.setitem(ALGORITMOS, "Roto", Algoritmo("Roto", roto, False))
+    at = nueva_app()
+    elegir_archivo(at, "grafo_lista.json")
+    elegir_nodos(at, "grafo_lista.json", "A", "H")
+    ejecutar(at)
+
+    assert not at.exception
+    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS", "Roto"]
+    assert len(at.dataframe) == 2
+    assert RUTA_A_H in [exito.value for exito in at.success]
+    (error,) = at.error
+    assert "Roto" in error.value
+    assert "falla de prueba" not in error.value  # sin detalles técnicos
+
+
+def test_una_grafica_que_falla_no_tumba_la_pantalla(monkeypatch):
+    def falla(*args, **kwargs):
+        raise ValueError("falla de dibujo")
+
+    monkeypatch.setattr("integradora.visual.grafo.dibujar_grafo", falla)
+    at = nueva_app()
+    elegir_archivo(at, "grafo_lista.json")
+    elegir_nodos(at, "grafo_lista.json", "A", "H")
+    ejecutar(at)
+
+    assert not at.exception
+    assert len(at.dataframe) == 2  # las tablas se muestran igual
+    assert RUTA_A_H in [exito.value for exito in at.success]
+    assert len(at.error) == 2  # una por algoritmo
+    assert all("gráfica" in error.value for error in at.error)
+    assert len(at.get("image")) == 0
+
+
+def test_una_vista_previa_que_falla_no_tumba_la_pantalla(monkeypatch):
+    def falla(*args, **kwargs):
+        raise ValueError("falla de dibujo")
+
+    monkeypatch.setattr("integradora.visual.laberinto.dibujar_laberinto", falla)
+    at = nueva_app()
+    elegir_archivo(at, "laberinto_clase.json")
+    assert not at.exception
+    assert len(at.error) == 1
+    (boton,) = botones_ejecutar(at)
+    assert not boton.disabled
+
+
+def test_tabla_larga_se_trunca_con_aviso():
+    abierto = ProblemaLaberinto(matriz=[[0] * 30 for _ in range(30)])  # BFS expande 900 celdas
+    at = nueva_app({"abierto.json": ResultadoCarga(abierto, [])})
+    elegir_archivo(at, "abierto.json")
+    ejecutar(at)
+
+    assert not at.exception
+    assert len(at.error) == 0
+    filas = [len(tabla.value) for tabla in at.dataframe]
+    assert max(filas) == 500
+    avisos = [aviso.value for aviso in at.info if "500" in aviso.value]
+    assert avisos, "debe avisar que la tabla se recortó"
+    assert "iteraciones" in avisos[0]
+
+
+# ---------------------------------------------------------------------------
+# Ruling N: nombres hostiles de punta a punta
+# ---------------------------------------------------------------------------
+
+ARCHIVO_HOSTIL = "$\\a$ **b** `c` [d](http://e).json"
+INCIDENCIA_HOSTIL = Incidencia(
+    "advertencia", "$\\loc$", "**cuidado** _x_ [l](http://y)", "<b>sugerencia</b>"
+)
+PROHIBIDOS_SIN_ESCAPAR = [
+    "$\\foo$", "**x**", "_a_", "[a](http://x)", "$\\a$", "**b**", "[d](http://e)",
+    "$\\loc$", "**cuidado**", "_x_", "[l](http://y)", "<b>",
+]
+
+
+def carga_hostil() -> ResultadoCarga:
+    adyacencia = {
+        "$\\foo$": {"**x**": 1.0},
+        "**x**": {"_a_": 1.0},
+        "_a_": {"[a](http://x)": 1.0},
+        "[a](http://x)": {},
+    }
+    problema = ProblemaGrafo(adyacencia=adyacencia, dirigido=True, ponderado=False, tipo="grafo")
+    return ResultadoCarga(problema, [INCIDENCIA_HOSTIL])
+
+
+def test_nombres_hostiles_se_muestran_literales_de_punta_a_punta():
+    at = nueva_app({ARCHIVO_HOSTIL: carga_hostil()})
+    elegir_archivo(at, ARCHIVO_HOSTIL)
+    assert not at.exception
+    elegir_nodos(at, ARCHIVO_HOSTIL, "$\\foo$", "[a](http://x)")
+    ejecutar(at)
+
+    assert not at.exception
+    assert len(at.error) == 0  # ni errores de carga ni "no se pudo dibujar"
+    assert len(at.dataframe) == 2
+    assert len(at.get("image")) == 2
+    assert r"Ruta: \$\\foo\$ → \*\*x\*\* → \_a\_ → \[a\](http\://x)" in [
+        exito.value for exito in at.success
+    ]
+    for texto in textos_markdown(at):
+        for prohibido in PROHIBIDOS_SIN_ESCAPAR:
+            assert prohibido not in texto, (prohibido, texto)
+
+
+def test_nombres_hostiles_con_inicio_igual_al_objetivo():
+    at = nueva_app({ARCHIVO_HOSTIL: carga_hostil()})
+    elegir_archivo(at, ARCHIVO_HOSTIL)
+    assert any("Falta elegir" in error.value for error in at.error)
+    elegir_nodos(at, ARCHIVO_HOSTIL, "$\\foo$", "$\\foo$")
+    ejecutar(at)
+    assert not at.exception
+    assert len(at.error) == 0
+    for texto in textos_markdown(at):
+        for prohibido in PROHIBIDOS_SIN_ESCAPAR:
+            assert prohibido not in texto, (prohibido, texto)
+
+
+def test_una_pared_con_nombre_de_archivo_hostil_no_rompe():
+    problema = ProblemaLaberinto(matriz=[[0, 1], [0, 0]], inicio=(0, 1), objetivo=(1, 1))
+    at = nueva_app({ARCHIVO_HOSTIL: ResultadoCarga(problema, [INCIDENCIA_HOSTIL])})
+    elegir_archivo(at, ARCHIVO_HOSTIL)
+    assert not at.exception
+    assert any("pared" in error.value for error in at.error)
+    for texto in textos_markdown(at):
+        for prohibido in PROHIBIDOS_SIN_ESCAPAR:
+            assert prohibido not in texto, (prohibido, texto)
+
+
+# ---------------------------------------------------------------------------
+# Todos los ejemplos: la demo con archivos que nadie ha visto
+# ---------------------------------------------------------------------------
+
+EJEMPLOS = listar_ejemplos()
+EJEMPLOS_DE_BUSQUEDA = [
+    nombre for nombre in EJEMPLOS
+    if isinstance(cargar_ejemplo(nombre).problema, (ProblemaGrafo, ProblemaLaberinto))
+]
+
+
+def extremos_validos(problema):
+    """Inicio y objetivo válidos: los del archivo o, si faltan, los primeros y últimos estados."""
+    estados = crear_espacio(problema).estados()
+    return problema.inicio or estados[0], problema.objetivo or estados[-1]
+
+
+def test_hay_ejemplos_de_grafo_y_de_laberinto():
+    tipos = {type(cargar_ejemplo(nombre).problema) for nombre in EJEMPLOS_DE_BUSQUEDA}
+    assert tipos == {ProblemaGrafo, ProblemaLaberinto}
+
+
+@pytest.mark.parametrize("ejemplo", EJEMPLOS)
+def test_cada_ejemplo_se_ejecuta_sin_errores(ejemplo):
+    problema = cargar_ejemplo(ejemplo).problema
+    at = nueva_app()
+    elegir_archivo(at, ejemplo)
+    if isinstance(problema, ProblemaOptimizacion):
+        assert not at.exception
+        assert len(at.error) == 0
+        return
+    if isinstance(problema, ProblemaGrafo):
+        inicio, objetivo = extremos_validos(problema)
+        elegir_nodos(at, ejemplo, inicio, objetivo)
+    ejecutar(at)
+
+    assert not at.exception
+    assert len(at.error) == 0
+    assert len(at.dataframe) == len(ALGORITMOS)
+    assert [pestana.label for pestana in at.tabs] == list(ALGORITMOS)
+    assert len(at.success) >= 1
+
+
+PARES_EJEMPLO_ALGORITMO = [
+    (ejemplo, algoritmo) for ejemplo in EJEMPLOS_DE_BUSQUEDA for algoritmo in ALGORITMOS
+]
+
+
+@pytest.mark.parametrize("ejemplo, algoritmo", PARES_EJEMPLO_ALGORITMO)
+def test_la_tabla_de_cada_ejemplo_y_algoritmo_se_serializa_con_arrow(ejemplo, algoritmo):
+    """``st.dataframe`` pasa por Arrow: una columna de tipos mezclados daría ArrowInvalid."""
+    problema = cargar_ejemplo(ejemplo).problema
+    espacio = crear_espacio(problema)
+    inicio, objetivo = extremos_validos(problema)
+    resultado = ALGORITMOS[algoritmo].funcion(espacio, inicio, objetivo)
+    tabla, _ = pasos_a_dataframe(resultado, espacio, max_filas=500)
+    assert len(tabla) > 0
+    pa.Table.from_pandas(tabla)  # no debe lanzar
