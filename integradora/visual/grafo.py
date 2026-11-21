@@ -1,0 +1,452 @@
+"""Dibujo de grafos y árboles, con la ruta y el orden de expansión de una búsqueda.
+
+``calcular_layout`` decide dónde va cada nodo y ``dibujar_grafo`` arma la figura.
+Nada aquí lanza una excepción por un dato raro (un nodo que no existe, una ruta
+vacía, un resultado de otro tipo de problema): se ignora lo que no encaja y se dibuja
+el resto.
+
+Todos los nodos van en UNA sola colección de matplotlib (``fig.axes[0].collections[0]``),
+con un color por nodo en el orden de ``adyacencia``. Resaltar el inicio, el objetivo o
+la ruta cambia colores; nunca crea otra colección de nodos.
+"""
+import math
+from collections import deque
+
+import networkx as nx
+from matplotlib.axes import Axes
+from matplotlib.figure import Figure
+
+from integradora.busqueda.resultado import ResultadoBusqueda
+from integradora.datos.modelos import ProblemaGrafo
+from integradora.visual.estilo import (
+    COLOR_ARISTA,
+    COLOR_BORDE,
+    COLOR_INICIO,
+    COLOR_NODO,
+    COLOR_OBJETIVO,
+    COLOR_RUTA,
+    MAX_ARISTAS_DETALLE,
+    MAX_NODOS_DETALLE,
+    agregar_leyenda,
+    nueva_figura,
+)
+
+# Semilla fija: el mismo grafo se dibuja siempre igual.
+SEMILLA_LAYOUT = 42
+
+# Curvatura (``rad`` de matplotlib) de las flechas cuando hay aristas en ambos sentidos.
+RADIO_CURVA = 0.15
+
+Punto = tuple[float, float]
+
+
+# ---------------------------------------------------------------------------
+# Grafo de networkx
+# ---------------------------------------------------------------------------
+
+
+def _nodos(problema: ProblemaGrafo) -> list[str]:
+    """Nodos en el orden de ``adyacencia``: primero las llaves y luego los destinos
+    que no son llave (un destino sin entrada propia también es un nodo)."""
+    nodos = dict.fromkeys(problema.adyacencia)
+    for destinos in problema.adyacencia.values():
+        nodos.update(dict.fromkeys(destinos))
+    return list(nodos)
+
+
+def _construir(problema: ProblemaGrafo, nodos: list[str]) -> nx.Graph:
+    """Grafo de networkx con los nodos en orden. El costo va en el atributo ``costo``
+    (no en ``weight``) para que ningún layout lo tome como fuerza de atracción."""
+    grafo = nx.DiGraph() if problema.dirigido else nx.Graph()
+    grafo.add_nodes_from(nodos)
+    for origen, destinos in problema.adyacencia.items():
+        for destino, costo in destinos.items():
+            if not grafo.has_edge(origen, destino):
+                grafo.add_edge(origen, destino, costo=costo)
+    return grafo
+
+
+def _formato(valor: object) -> str:
+    """Número sin decimales sobrantes (``2`` y no ``2.0``); lo que no es número, tal cual."""
+    try:
+        return f"{valor:g}"
+    except (TypeError, ValueError):
+        return str(valor)
+
+
+# ---------------------------------------------------------------------------
+# Layout
+# ---------------------------------------------------------------------------
+
+
+def _punto(coordenadas) -> Punto:
+    """Par de ``float`` de Python (los layouts de networkx devuelven arreglos de numpy)."""
+    return (float(coordenadas[0]), float(coordenadas[1]))
+
+
+def _es_par_finito(par: object) -> bool:
+    """``par`` son dos números finitos (un entero gigante no cabe en un ``float``)."""
+    try:
+        x, y = par
+        return math.isfinite(x) and math.isfinite(y)
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _posiciones_dadas(problema: ProblemaGrafo, nodos: list[str]) -> dict[str, Punto]:
+    """Posiciones del problema que sirven: de un nodo que existe y con dos números finitos."""
+    declaradas = problema.posiciones or {}
+    return {
+        nodo: _punto(declaradas[nodo])
+        for nodo in nodos
+        if nodo in declaradas and _es_par_finito(declaradas[nodo])
+    }
+
+
+def _completar_posiciones(
+    grafo: nx.Graph, nodos: list[str], dadas: dict[str, Punto]
+) -> dict[str, Punto]:
+    """Respeta las posiciones ``dadas`` y calcula las de los demás nodos.
+
+    Hasta ``MAX_NODOS_DETALLE`` nodos, ``spring_layout`` con las dadas fijas. Con más,
+    los que faltan van en un círculo alrededor de las dadas (barato y finito).
+    """
+    if len(nodos) <= MAX_NODOS_DETALLE:
+        calculado = nx.spring_layout(
+            grafo, pos=dadas, fixed=list(dadas), seed=SEMILLA_LAYOUT, weight=None
+        )
+        layout = {nodo: _punto(calculado[nodo]) for nodo in nodos}
+    else:
+        faltan = nx.Graph()
+        faltan.add_nodes_from(nodo for nodo in nodos if nodo not in dadas)
+        centro_x = sum(x for x, _ in dadas.values()) / len(dadas)
+        centro_y = sum(y for _, y in dadas.values()) / len(dadas)
+        radio = 1.0 + max(math.hypot(x - centro_x, y - centro_y) for x, y in dadas.values())
+        circulo = nx.circular_layout(faltan, scale=radio, center=(centro_x, centro_y))
+        layout = {nodo: _punto(circulo[nodo]) for nodo in nodos if nodo not in dadas}
+    layout.update(dadas)  # las dadas quedan exactamente como vinieron
+    return {nodo: layout[nodo] for nodo in nodos}
+
+
+def _elegir_raiz(problema: ProblemaGrafo, grafo: nx.Graph, nodos: list[str], inicio) -> str:
+    """Raíz de las capas: ``inicio`` si es un nodo; si no, el ``inicio`` del problema; si
+    no, el primer nodo sin aristas entrantes (de otro nodo); si no, el primero."""
+    for candidato in (inicio, problema.inicio):
+        if candidato in grafo:  # tolera valores sin hash: networkx responde False
+            return candidato
+    con_entrada = {
+        destino
+        for origen, destinos in problema.adyacencia.items()
+        for destino in destinos
+        if destino != origen
+    }
+    return next((nodo for nodo in nodos if nodo not in con_entrada), nodos[0])
+
+
+def _layout_por_capas(
+    problema: ProblemaGrafo, grafo: nx.Graph, nodos: list[str], inicio
+) -> dict[str, Punto]:
+    """x = profundidad BFS desde la raíz; y reparte los nodos de cada capa alrededor de 0.
+
+    Dentro de la capa, los nodos van en el orden en que BFS los descubre (los hijos de
+    un mismo padre quedan juntos); el primero arriba. Lo inalcanzable desde la raíz va
+    junto en la capa siguiente a la última.
+    """
+    raiz = _elegir_raiz(problema, grafo, nodos, inicio)
+    profundidad = {raiz: 0}
+    capas = [[raiz]]
+    cola = deque([raiz])
+    while cola:
+        nodo = cola.popleft()
+        for vecino in grafo.adj[nodo]:
+            if vecino not in profundidad:
+                profundidad[vecino] = profundidad[nodo] + 1
+                if profundidad[vecino] == len(capas):
+                    capas.append([])
+                capas[profundidad[vecino]].append(vecino)
+                cola.append(vecino)
+    inalcanzables = [nodo for nodo in nodos if nodo not in profundidad]
+    if inalcanzables:
+        capas.append(inalcanzables)
+
+    layout = {}
+    for x, capa in enumerate(capas):
+        for i, nodo in enumerate(capa):
+            layout[nodo] = (float(x), (len(capa) - 1) / 2 - i)
+    return {nodo: layout[nodo] for nodo in nodos}
+
+
+def _layout_general(grafo: nx.Graph) -> dict[str, Punto]:
+    """``spring_layout`` con semilla hasta ``MAX_NODOS_DETALLE`` nodos y círculo después.
+
+    No se usa ``kamada_kawai_layout``: necesita scipy. Los costos no pesan en el
+    layout (``weight=None``): un costo negativo o enorme lo desbarataría.
+    """
+    if len(grafo) <= MAX_NODOS_DETALLE:
+        calculado = nx.spring_layout(grafo, seed=SEMILLA_LAYOUT, weight=None)
+    else:
+        calculado = nx.circular_layout(grafo)
+    return {nodo: _punto(calculado[nodo]) for nodo in grafo}
+
+
+def _layout(
+    problema: ProblemaGrafo, grafo: nx.Graph, nodos: list[str], inicio
+) -> dict[str, Punto]:
+    dadas = _posiciones_dadas(problema, nodos)
+    if len(dadas) == len(nodos):
+        return dadas
+    if dadas:
+        return _completar_posiciones(grafo, nodos, dadas)
+    por_capas = problema.tipo == "arbol" or (
+        problema.dirigido and nx.is_directed_acyclic_graph(grafo)
+    )
+    if por_capas:
+        return _layout_por_capas(problema, grafo, nodos, inicio)
+    return _layout_general(grafo)
+
+
+def calcular_layout(problema: ProblemaGrafo, inicio: str | None = None) -> dict[str, Punto]:
+    """Posición ``(x, y)`` de cada nodo, en el orden de ``adyacencia``.
+
+    1. Si el problema trae ``posiciones`` de todos los nodos, esas.
+    2. Si solo trae de algunos, se respetan y el resto se calcula.
+    3. Árbol o grafo dirigido sin ciclos: capas por profundidad BFS (x) desde ``inicio``
+       o, si no es un nodo, desde el inicio del problema o la raíz.
+    4. En otro caso, ``spring_layout`` (círculo con más de 150 nodos).
+
+    Es determinista y no lanza excepciones: un grafo vacío da ``{}``.
+    """
+    nodos = _nodos(problema)
+    if not nodos:
+        return {}
+    return _layout(problema, _construir(problema, nodos), nodos, inicio)
+
+
+# ---------------------------------------------------------------------------
+# Dibujo
+# ---------------------------------------------------------------------------
+
+
+def _dimensiones(cantidad: int) -> tuple[float, int]:
+    """(tamaño del nodo en puntos², tamaño de letra) según cuántos nodos hay."""
+    if cantidad <= 12:
+        return 2600, 10
+    if cantidad <= 30:
+        return 2000, 9
+    if cantidad <= 60:
+        return 1100, 7
+    if cantidad <= MAX_NODOS_DETALLE:
+        return 600, 6
+    return max(4.0, 20000 / cantidad), 0
+
+
+def _numeros_de_visita(resultado: ResultadoBusqueda | None) -> dict[str, int]:
+    """``{nodo: n}``, con n = posición del nodo en ``orden_expansion`` más uno."""
+    visitas: dict[str, int] = {}
+    orden = (resultado.orden_expansion if resultado else None) or []
+    for n, estado in enumerate(orden, start=1):
+        if isinstance(estado, str):
+            visitas.setdefault(estado, n)
+    return visitas
+
+
+def _ruta_en_el_grafo(
+    resultado: ResultadoBusqueda | None, grafo: nx.Graph
+) -> tuple[set[str], list[tuple[str, str]]]:
+    """Nodos de la ruta que existen y aristas de la ruta que existen (de dos nodos
+    consecutivos de la ruta, unidos por una arista). Lo demás se ignora."""
+    ruta = (resultado.ruta if resultado else None) or []
+    nodos = {nodo for nodo in ruta if nodo in grafo}
+    aristas = [
+        (origen, destino)
+        for origen, destino in zip(ruta, ruta[1:])
+        if origen in grafo and destino in grafo and grafo.has_edge(origen, destino)
+    ]
+    return nodos, aristas
+
+
+def _etiquetas(
+    problema: ProblemaGrafo,
+    nodos: list[str],
+    visitas: dict[str, int],
+    mostrar_h: bool,
+) -> dict[str, str]:
+    """Texto de cada nodo: ``nombre``, y debajo ``visita=n`` y ``h=valor`` si aplican."""
+    valores = problema.heuristica.valores if mostrar_h and problema.heuristica else {}
+    etiquetas = {}
+    for nodo in nodos:
+        lineas = [str(nodo)]
+        if nodo in visitas:
+            lineas.append(f"visita={visitas[nodo]}")
+        if nodo in valores:
+            lineas.append(f"h={_formato(valores[nodo])}")
+        etiquetas[nodo] = "\n".join(lineas)
+    return etiquetas
+
+
+def _radio_de_curvatura(grafo: nx.Graph) -> float:
+    """Curvatura de las flechas: rectas (0), salvo que haya aristas en ambos sentidos
+    (A→B y B→A), que se curvan un poco para que no se encimen."""
+    reciprocas = grafo.is_directed() and any(
+        origen != destino and grafo.has_edge(destino, origen) for origen, destino in grafo.edges()
+    )
+    return RADIO_CURVA if reciprocas else 0.0
+
+
+def _dibujar_aristas(
+    grafo: nx.Graph,
+    layout: dict[str, Punto],
+    ax: Axes,
+    aristas_ruta: list[tuple[str, str]],
+    tam_nodo: float,
+    con_flechas: bool,
+) -> None:
+    """Aristas grises y, aparte, las de la ruta en rojo y más gruesas (cada una una vez).
+
+    Con flechas (grafo dirigido pequeño) se dibuja un ``FancyArrowPatch`` por arista; sin
+    ellas, una única ``LineCollection`` por grupo, que es lo que aguanta miles de aristas.
+    """
+    clave = (lambda u, v: (u, v)) if grafo.is_directed() else (lambda u, v: frozenset((u, v)))
+    en_ruta = {clave(u, v) for u, v in aristas_ruta}
+    otras = [(u, v) for u, v in grafo.edges() if clave(u, v) not in en_ruta]
+    opciones = {"ax": ax, "node_size": tam_nodo, "arrows": con_flechas}
+    if con_flechas:
+        estilo = f"arc3,rad={_radio_de_curvatura(grafo)}"
+        opciones.update(arrowstyle="-|>", arrowsize=16, connectionstyle=estilo)
+    for lista, color, ancho in ((otras, COLOR_ARISTA, 1.3), (aristas_ruta, COLOR_RUTA, 3.2)):
+        if lista:
+            nx.draw_networkx_edges(
+                grafo, layout, edgelist=lista, edge_color=color, width=ancho, **opciones
+            )
+
+
+def _dibujar_costos(
+    grafo: nx.Graph, layout: dict[str, Punto], ax: Axes, tam_letra: int, tam_nodo: float
+) -> None:
+    """Costo de cada arista sobre su punto medio (sobre la curva, si las flechas se curvan).
+
+    Se colocan a mano con ``ax.text`` y no con ``nx.draw_networkx_edge_labels``: esta lanza
+    ``ValueError`` si una arista mide casi cero (dos nodos en la misma posición o muy
+    juntos), y un dato así no debe romper el dibujo. Un lazo lleva su costo sobre el nodo.
+    """
+    ax.get_xlim()  # fuerza el cálculo de los límites: transData ya es la definitiva
+    pantalla = ax.transData
+    radio = _radio_de_curvatura(grafo)
+    radio_nodo = math.sqrt(tam_nodo) / 2 * ax.figure.dpi / 72  # en píxeles
+    for origen, destino, costo in grafo.edges(data="costo"):
+        (x1, y1), (x2, y2) = pantalla.transform([layout[origen], layout[destino]])
+        if origen == destino:
+            x, y = x1, y1 + 1.8 * radio_nodo
+        else:  # punto medio de la curva de matplotlib "arc3", que se calcula en pantalla
+            x = (x1 + x2) / 2 + 0.5 * radio * (y2 - y1)
+            y = (y1 + y2) / 2 - 0.5 * radio * (x2 - x1)
+        x, y = pantalla.inverted().transform((x, y))
+        ax.text(
+            x, y, _formato(costo), ha="center", va="center", fontsize=max(tam_letra - 1, 6),
+            color="#333333", bbox={"boxstyle": "round,pad=0.2", "fc": "white", "ec": "none"},
+        )
+
+
+def _estilo_de_nodos(
+    nodos: list[str], inicio, objetivo, nodos_ruta: set[str]
+) -> tuple[list[str], list[str], list[float]]:
+    """Relleno, borde y grosor del borde de cada nodo, en el orden de ``nodos``.
+
+    El inicio y el objetivo tienen relleno propio (el inicio gana si coinciden); el resto
+    de la ruta va relleno de rojo. Todo nodo de la ruta, incluidos el inicio y el
+    objetivo, lleva además el borde rojo y grueso.
+    """
+    rellenos, bordes, grosores = [], [], []
+    for nodo in nodos:
+        if nodo == inicio:
+            rellenos.append(COLOR_INICIO)
+        elif nodo == objetivo:
+            rellenos.append(COLOR_OBJETIVO)
+        elif nodo in nodos_ruta:
+            rellenos.append(COLOR_RUTA)
+        else:
+            rellenos.append(COLOR_NODO)
+        bordes.append(COLOR_RUTA if nodo in nodos_ruta else COLOR_BORDE)
+        grosores.append(2.8 if nodo in nodos_ruta else 1.0)
+    return rellenos, bordes, grosores
+
+
+def _entradas_de_leyenda(
+    grafo: nx.Graph, inicio, objetivo, nodos_ruta: set[str]
+) -> list[tuple[str, str]]:
+    """Solo lo que aparece en el dibujo: inicio, objetivo y ruta."""
+    entradas = []
+    if inicio in grafo:
+        entradas.append(("Inicio", COLOR_INICIO))
+    if objetivo in grafo:
+        entradas.append(("Objetivo", COLOR_OBJETIVO))
+    if nodos_ruta:
+        entradas.append(("Ruta", COLOR_RUTA))
+    return entradas
+
+
+def dibujar_grafo(
+    problema: ProblemaGrafo,
+    resultado: ResultadoBusqueda | None = None,
+    inicio: str | None = None,
+    objetivo: str | None = None,
+) -> Figure:
+    """Figura del grafo con la ruta en rojo y, si hay ``resultado``, el orden de expansión.
+
+    - Cada nodo se etiqueta ``"{nodo}\\nvisita={n}"`` si fue expandido (n = posición en
+      ``orden_expansion`` más uno) y, si hay heurística hacia ``objetivo``, ``h=valor``.
+    - Las aristas muestran su costo si el problema es ponderado, y flechas si es dirigido.
+    - El inicio y el objetivo (los argumentos o, si faltan, los del problema) van de color
+      propio; la ruta, en rojo (nodos y aristas).
+    - Con más de 150 nodos se omiten las etiquetas, ``visita``, ``h``, costos y flechas; con
+      más de 300 aristas, solo costos y flechas. La ruta en rojo se conserva siempre.
+
+    Una ruta vacía, ``resultado=None`` o un inicio/objetivo que no está en el grafo no
+    lanzan excepciones. La figura se crea sin pyplot y no hay que cerrarla.
+    """
+    nodos = _nodos(problema)
+    fig, ax = nueva_figura(10, 7)
+    ax.set_axis_off()
+    if not nodos:
+        ax.set_title("Grafo vacío", fontsize=10)
+        return fig
+
+    inicio = problema.inicio if inicio is None else inicio
+    objetivo = problema.objetivo if objetivo is None else objetivo
+    grafo = _construir(problema, nodos)
+    layout = _layout(problema, grafo, nodos, inicio)
+
+    grande = len(nodos) > MAX_NODOS_DETALLE
+    denso = grafo.number_of_edges() > MAX_ARISTAS_DETALLE
+    con_detalle_de_aristas = not grande and not denso
+    tam_nodo, tam_letra = _dimensiones(len(nodos))
+    nodos_ruta, aristas_ruta = _ruta_en_el_grafo(resultado, grafo)
+
+    # Una sola colección de nodos: un color por nodo, en el orden de ``adyacencia``.
+    rellenos, bordes, grosores = _estilo_de_nodos(nodos, inicio, objetivo, nodos_ruta)
+    nx.draw_networkx_nodes(
+        grafo, layout, nodelist=nodos, node_color=rellenos, edgecolors=bordes,
+        linewidths=grosores, node_size=tam_nodo, ax=ax,
+    )
+    _dibujar_aristas(
+        grafo, layout, ax, aristas_ruta, tam_nodo,
+        con_flechas=con_detalle_de_aristas and problema.dirigido,
+    )
+
+    if grande:
+        ax.set_title(f"{len(nodos)} nodos: se omiten etiquetas, costos y h", fontsize=9)
+    else:
+        heuristica = problema.heuristica
+        mostrar_h = heuristica is not None and (objetivo is None or objetivo == heuristica.objetivo)
+        etiquetas = _etiquetas(problema, nodos, _numeros_de_visita(resultado), mostrar_h)
+        nx.draw_networkx_labels(grafo, layout, labels=etiquetas, font_size=tam_letra, ax=ax)
+        if denso and (problema.dirigido or problema.ponderado):
+            ax.set_title(
+                f"{grafo.number_of_edges()} aristas: se omiten flechas y costos", fontsize=9
+            )
+
+    ax.margins(0.12)
+    agregar_leyenda(fig, _entradas_de_leyenda(grafo, inicio, objetivo, nodos_ruta))
+    if problema.ponderado and con_detalle_de_aristas:  # al final: ya no cambia transData
+        _dibujar_costos(grafo, layout, ax, tam_letra, tam_nodo)
+    return fig
