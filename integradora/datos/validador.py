@@ -19,7 +19,7 @@ import functools
 import json
 from collections import Counter
 from itertools import chain
-from typing import Callable, Literal
+from typing import Callable, Literal, TypeVar
 
 from integradora.datos.modelos import (
     Incidencia,
@@ -37,19 +37,21 @@ MAX_ARISTAS = 20_000
 MAX_VARIABLES = 10
 
 # Claves que puede traer un laberinto (solo o en formato extendido).
-CLAVES_LABERINTO = frozenset({"laberinto", "inicio", "objetivo", "tipo"})
+_CLAVES_LABERINTO = frozenset({"laberinto", "inicio", "objetivo", "tipo"})
 
 # Cuántos ejemplos concretos se citan en un mensaje agrupado.
 _MAX_EJEMPLOS = 5
+
+T = TypeVar("T")
 
 _SUGERENCIA_GRAFO_PEQUENO = "Reduce el grafo o divídelo en partes más pequeñas."
 
 
 # ---------------------------------------------------------------------------
-# Utilidades
+# Utilidades compartidas con el cargador (públicas: el cargador las importa)
 # ---------------------------------------------------------------------------
 
-def texto_seguro(texto: str) -> str:
+def _texto_seguro(texto: str) -> str:
     """Escapa lo que no se puede codificar como UTF-8 (sustitutos sueltos como ``\\ud800``).
 
     Un texto así haría fallar la pantalla al mostrarlo, por eso todas las
@@ -58,76 +60,122 @@ def texto_seguro(texto: str) -> str:
     return texto.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
-def _error(ubicacion: str, mensaje: str, sugerencia: str = "") -> Incidencia:
+def crear_error(ubicacion: str, mensaje: str, sugerencia: str = "") -> Incidencia:
+    """Incidencia de severidad ``error`` (bloquea) con textos siempre mostrables."""
     return Incidencia(
-        "error", texto_seguro(ubicacion), texto_seguro(mensaje), texto_seguro(sugerencia)
+        "error",
+        _texto_seguro(ubicacion),
+        _texto_seguro(mensaje),
+        _texto_seguro(sugerencia),
     )
 
 
-def _advertencia(ubicacion: str, mensaje: str, sugerencia: str = "") -> Incidencia:
+def crear_advertencia(ubicacion: str, mensaje: str, sugerencia: str = "") -> Incidencia:
+    """Incidencia de severidad ``advertencia`` (informa) con textos siempre mostrables."""
     return Incidencia(
         "advertencia",
-        texto_seguro(ubicacion),
-        texto_seguro(mensaje),
-        texto_seguro(sugerencia),
+        _texto_seguro(ubicacion),
+        _texto_seguro(mensaje),
+        _texto_seguro(sugerencia),
     )
 
 
-def _sin_excepciones(funcion: Callable[..., list[Incidencia]]):
-    """Garantiza que un validador devuelva siempre una lista de incidencias."""
+def nunca_lanza(al_fallar: Callable[[Exception], T]):
+    """Decorador: si la función lanza, devuelve ``al_fallar(excepción)`` en su lugar.
 
-    @functools.wraps(funcion)
-    def envoltura(*args, **kwargs):
-        try:
-            return funcion(*args, **kwargs)
-        except Exception as exc:  # red de seguridad: nunca un traceback al usuario
-            return [
-                _error(
-                    "validación",
-                    "Ocurrió un error inesperado al validar la entrada "
-                    f"({type(exc).__name__}).",
-                    "Revisa que el contenido tenga alguno de los formatos admitidos.",
-                )
-            ]
+    Cada módulo decide qué devolver (una lista de incidencias, un
+    ``ResultadoCarga``...); el ``try/except`` es este y no se repite.
+    """
 
-    return envoltura
+    def decorador(funcion: Callable[..., T]) -> Callable[..., T]:
+        @functools.wraps(funcion)
+        def envoltura(*args, **kwargs):
+            try:
+                return funcion(*args, **kwargs)
+            except Exception as exc:  # red de seguridad: nunca un traceback al usuario
+                return al_fallar(exc)
+
+        return envoltura
+
+    return decorador
 
 
-def _recortar(texto: str, largo: int = 40) -> str:
+def recortar(texto: str, largo: int = 40) -> str:
+    """Acorta un texto largo para que quepa en un mensaje."""
     return texto if len(texto) <= largo else texto[: largo - 1] + "…"
 
 
-def _nombre(nombre: str) -> str:
-    """Nombre de nodo entre comillas y acortado."""
-    return f'"{_recortar(nombre, 30)}"'
-
-
-def _listar(nombres: list[str], limite: int = _MAX_EJEMPLOS) -> str:
+def listar(nombres: list[str], limite: int = _MAX_EJEMPLOS) -> str:
     """Lista de nombres entre comillas, con ``…`` si hay más de ``limite``."""
-    texto = ", ".join(_nombre(nombre) for nombre in nombres[:limite])
+    texto = ", ".join(f'"{recortar(nombre, 30)}"' for nombre in nombres[:limite])
     return texto + (", …" if len(nombres) > limite else "")
 
 
-def _valor(valor: object) -> str:
-    """Valor escrito como en el JSON (``null``, ``true``, ``"2"``), acortado."""
+def describir_tipo(valor: object) -> str:
+    """Tipo de un valor JSON en palabras (``una lista``, ``un número``...)."""
+    if valor is None:
+        return "null"
+    if isinstance(valor, bool):
+        return "un valor verdadero/falso"
+    if isinstance(valor, (int, float)):
+        return "un número"
+    if isinstance(valor, str):
+        return "un texto"
     if isinstance(valor, list):
         return "una lista"
-    if isinstance(valor, dict):
-        return "un objeto"
+    return "un objeto"
+
+
+def resumir(valor: object, largo: int = 40) -> str:
+    """Valor JSON escrito como en el archivo (``null``, ``true``, ``"2"``), acortado."""
+    if isinstance(valor, (list, dict)):
+        return describir_tipo(valor)
     try:
         texto = json.dumps(valor, ensure_ascii=False)
     except (TypeError, ValueError, RecursionError):  # no es JSON o es un entero gigante
         texto = f"un valor de tipo {type(valor).__name__}"
-    return _recortar(texto, 30)
+    return recortar(texto, largo)
 
 
-def _nombre_de_nodo(valor: object) -> str | None:
-    """Nombre de nodo como lo normaliza el cargador: texto tal cual, entero como texto."""
+def nombre_de_nodo(valor: object) -> str | None:
+    """Nombre de nodo como texto: el texto se conserva tal cual y un entero se convierte.
+
+    Cualquier otro valor (``null``, booleano, decimal, lista...) no es un nombre
+    y devuelve ``None``. Es la única definición: la usan el cargador al
+    normalizar y el validador al contar nodos y detectar vecinos duplicados.
+    """
     if isinstance(valor, str):
         return valor
     if isinstance(valor, int) and not isinstance(valor, bool):
         return str(valor)
     return None
+
+
+def _sin_excepciones_validador(exc: Exception) -> list[Incidencia]:
+    return [
+        crear_error(
+            "validación",
+            "Ocurrió un error inesperado al validar la entrada "
+            f"({type(exc).__name__}).",
+            "Revisa que el contenido tenga alguno de los formatos admitidos.",
+        )
+    ]
+
+
+# Los tres validadores devuelven siempre una lista de incidencias.
+_sin_excepciones = nunca_lanza(_sin_excepciones_validador)
+
+
+# Utilidades de este módulo.
+
+def _nombre(nombre: str) -> str:
+    """Nombre de nodo entre comillas y acortado."""
+    return f'"{recortar(nombre, 30)}"'
+
+
+def _valor(valor: object) -> str:
+    """Valor para un mensaje de validación (más corto que el de ``resumir``)."""
+    return resumir(valor, 30)
 
 
 def _ubicacion(prefijo: str, nombre: str) -> str:
@@ -142,14 +190,14 @@ def _plural(cantidad: int, singular: str, plural: str) -> str:
 # Forma del JSON (la comparten este módulo y el cargador)
 # ---------------------------------------------------------------------------
 
-def es_lista_de_vecinos(valor: object) -> bool:
+def _es_lista_de_vecinos(valor: object) -> bool:
     """Lista de nodos (no contiene listas ni objetos): ``["B", "C"]``."""
     return isinstance(valor, list) and not any(
         isinstance(elemento, (list, dict)) for elemento in valor
     )
 
 
-def es_objeto_de_costos(valor: object) -> bool:
+def _es_objeto_de_costos(valor: object) -> bool:
     """Objeto nodo→costo (sus valores no son listas ni objetos): ``{"B": 2}``."""
     return isinstance(valor, dict) and not any(
         isinstance(elemento, (list, dict)) for elemento in valor.values()
@@ -161,21 +209,44 @@ def forma_grafo(datos: dict) -> Literal["grafo_lista", "grafo_costos"] | None:
     if not datos:
         return None
     valores = list(datos.values())
-    if all(es_lista_de_vecinos(valor) for valor in valores):
+    if all(_es_lista_de_vecinos(valor) for valor in valores):
         return "grafo_lista"
-    if all(es_objeto_de_costos(valor) for valor in valores):
+    if all(_es_objeto_de_costos(valor) for valor in valores):
         return "grafo_costos"
     return None
 
 
-def parece_laberinto(datos: dict) -> bool:
+Formato = Literal["grafo_lista", "grafo_costos", "laberinto", "optimizacion", "extendido"]
+
+
+def _parece_laberinto(datos: dict) -> bool:
     """La clave ``laberinto`` trae una lista de listas (y no es un nodo de un grafo)."""
     valor = datos.get("laberinto")
     if not isinstance(valor, list) or not all(isinstance(fila, list) for fila in valor):
         return False
     # ``[]`` es ambiguo (matriz vacía o nodo sin vecinos): solo es un laberinto
     # si el resto de claves también lo son.
-    return bool(valor) or set(datos) <= CLAVES_LABERINTO
+    return bool(valor) or set(datos) <= _CLAVES_LABERINTO
+
+
+def detectar_formato(datos: object) -> Formato | None:
+    """Detecta el formato por la forma de los valores, no solo por las claves.
+
+    Un nodo llamado ``"laberinto"`` o ``"grafo"`` no confunde al detector
+    porque se examina el tipo de su valor. Devuelve ``None`` si no se reconoce.
+    """
+    if not isinstance(datos, dict) or not datos:
+        return None
+    if isinstance(datos.get("funcion_objetivo"), str):
+        return "optimizacion"
+    if _parece_laberinto(datos):
+        return "laberinto"
+    forma = forma_grafo(datos)
+    if forma is not None:
+        return forma
+    if isinstance(datos.get("grafo"), dict):
+        return "extendido"
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -190,7 +261,7 @@ def _errores_de_limites(nodos: int, aristas: int, ubicacion: str) -> list[Incide
     errores = []
     if nodos > MAX_NODOS:
         errores.append(
-            _error(
+            crear_error(
                 ubicacion,
                 f"El grafo tiene {nodos:,} nodos y el máximo permitido es {MAX_NODOS:,}.",
                 _SUGERENCIA_GRAFO_PEQUENO,
@@ -198,7 +269,7 @@ def _errores_de_limites(nodos: int, aristas: int, ubicacion: str) -> list[Incide
         )
     if aristas > MAX_ARISTAS:
         errores.append(
-            _error(
+            crear_error(
                 ubicacion,
                 f"El grafo tiene {aristas:,} aristas y el máximo permitido es "
                 f"{MAX_ARISTAS:,} (un grafo no dirigido escrito en ambos sentidos "
@@ -214,9 +285,9 @@ def _errores_de_limites(nodos: int, aristas: int, ubicacion: str) -> list[Incide
 # ---------------------------------------------------------------------------
 
 def _forma_de_nodo(valor: object) -> Literal["lista", "costos"] | None:
-    if es_lista_de_vecinos(valor):
+    if _es_lista_de_vecinos(valor):
         return "lista"
-    if es_objeto_de_costos(valor):
+    if _es_objeto_de_costos(valor):
         return "costos"
     return None
 
@@ -244,9 +315,9 @@ def _validar_formato_mixto(grafo: dict, prefijo: str) -> list[Incidencia]:
     if len(fuera) == 1:
         sujeto, verbo = f"el nodo {_nombre(fuera[0])}", "usa"
     else:
-        sujeto, verbo = f"los nodos {_listar(fuera)}", "usan"
+        sujeto, verbo = f"los nodos {listar(fuera)}", "usan"
     return [
-        _error(
+        crear_error(
             _ubicacion(prefijo, fuera[0]),
             f"El formato del grafo está mezclado: el nodo {_nombre(referencia)} usa "
             f"{_DESCRIPCION_FORMA[forma_referencia]}, pero {sujeto} {verbo} "
@@ -262,7 +333,7 @@ def _nombres_de_nodos(grafo: dict) -> dict[str, None]:
     nombres = dict.fromkeys(grafo)
     for vecinos in grafo.values():
         for vecino in vecinos:
-            nombre = _nombre_de_nodo(vecino)
+            nombre = nombre_de_nodo(vecino)
             if nombre is not None:
                 nombres[nombre] = None
     return nombres
@@ -289,7 +360,7 @@ def _vecinos_duplicados(grafo: dict) -> list[tuple[str, str, int]]:
     for origen, vecinos in grafo.items():
         if len(vecinos) < 2:
             continue
-        nombres = (_nombre_de_nodo(vecino) for vecino in vecinos)
+        nombres = (nombre_de_nodo(vecino) for vecino in vecinos)
         cuentas = Counter(nombre for nombre in nombres if nombre is not None)
         repetidos.extend(
             (origen, vecino, veces) for vecino, veces in cuentas.items() if veces > 1
@@ -315,7 +386,7 @@ def _advertencia_duplicados(
             f"(por ejemplo {ejemplos}{', …' if len(repetidos) > _MAX_EJEMPLOS else ''}); "
             "cada arista se cuenta una sola vez."
         )
-    return _advertencia(
+    return crear_advertencia(
         _ubicacion(prefijo, origen),
         mensaje,
         "Escribe cada vecino una sola vez en la lista de su nodo.",
@@ -327,7 +398,7 @@ def _validar_grafo_crudo(grafo: dict, prefijo: str) -> list[Incidencia]:
     ubicacion = prefijo or "raíz"
     if not grafo:
         return [
-            _error(
+            crear_error(
                 ubicacion,
                 f"El campo '{prefijo}' está vacío: no tiene ningún nodo."
                 if prefijo
@@ -353,7 +424,7 @@ def _validar_grafo_crudo(grafo: dict, prefijo: str) -> list[Incidencia]:
     invalidos = _nombres_no_codificables(nombres)
     if invalidos:
         return [
-            _error(
+            crear_error(
                 _ubicacion(prefijo, invalidos[0]),
                 f"El nombre de nodo {_nombre(invalidos[0])} contiene un carácter que "
                 "no se puede guardar como texto (UTF-8)"
@@ -377,7 +448,7 @@ def _avisar_filas_irregulares(matriz: list[list]) -> Incidencia | None:
     if 0 in largos:
         primera, cuantas = largos.index(0), largos.count(0)
         extra = f" (y {cuantas - 1} filas vacías más)" if cuantas > 1 else ""
-        return _error(
+        return crear_error(
             f"laberinto[{primera}]",
             f"La fila {primera} del laberinto está vacía{extra}.",
             "Cada fila debe ser una lista de números, por ejemplo [0, 1, 0].",
@@ -388,7 +459,7 @@ def _avisar_filas_irregulares(matriz: list[list]) -> Incidencia | None:
     primera = next(i for i, largo in enumerate(largos) if largo != esperado)
     cuantas = len(largos) - largos.count(esperado)
     extra = f" (y {cuantas - 1} filas más)" if cuantas > 1 else ""
-    return _error(
+    return crear_error(
         f"laberinto[{primera}]",
         "Las filas del laberinto no tienen todas la misma longitud: la fila 0 tiene "
         f"{_plural(esperado, 'celda', 'celdas')}, pero la fila {primera} tiene "
@@ -423,7 +494,7 @@ def _validar_laberinto_crudo(matriz: list[list]) -> list[Incidencia]:
     """Matriz vacía, filas vacías o de distinta longitud y celdas distintas de 0 y 1."""
     if not matriz:
         return [
-            _error(
+            crear_error(
                 "laberinto",
                 "La matriz del laberinto está vacía.",
                 "Escribe al menos una fila, por ejemplo [[0, 1], [0, 0]].",
@@ -450,7 +521,7 @@ def _validar_laberinto_crudo(matriz: list[list]) -> list[Incidencia]:
                 f"{citadas}{', …' if total > len(ejemplos) else ''}."
             )
         errores.append(
-            _error(
+            crear_error(
                 f"laberinto[{fila}][{columna}]",
                 mensaje,
                 "Usa 0 para una celda libre y 1 para una pared.",
@@ -475,15 +546,16 @@ def validar_crudo(datos: object) -> list[Incidencia]:
         return []
     if not datos:
         return _validar_grafo_crudo(datos, "")
-    if isinstance(datos.get("funcion_objetivo"), str):
+    formato = detectar_formato(datos)  # el mismo despacho que usa el cargador
+    if formato == "optimizacion":
         return []
-    if parece_laberinto(datos):
+    if formato == "laberinto":
         return _validar_laberinto_crudo(datos["laberinto"])
-    if forma_grafo(datos) is not None:
-        return _validar_grafo_crudo(datos, "")
-    if isinstance(datos.get("grafo"), dict):
+    if formato == "extendido":
         return _validar_grafo_crudo(datos["grafo"], "grafo")
-    return _validar_formato_mixto(datos, "")
+    if formato is None:
+        return _validar_formato_mixto(datos, "")
+    return _validar_grafo_crudo(datos, "")
 
 
 # ---------------------------------------------------------------------------
@@ -505,9 +577,9 @@ def _quitar_bucles(problema: ProblemaGrafo) -> list[Incidencia]:
     else:
         mensaje = (
             f"Hay {len(con_bucle):,} nodos con aristas hacia sí mismos (bucles), por "
-            f"ejemplo {_listar(con_bucle)}; se eliminan porque no aportan a la búsqueda."
+            f"ejemplo {listar(con_bucle)}; se eliminan porque no aportan a la búsqueda."
         )
-    return [_advertencia(con_bucle[0], mensaje, "Quita las aristas de un nodo hacia sí mismo.")]
+    return [crear_advertencia(con_bucle[0], mensaje, "Quita las aristas de un nodo hacia sí mismo.")]
 
 
 def _avisar_costos_negativos(problema: ProblemaGrafo) -> list[Incidencia]:
@@ -534,7 +606,7 @@ def _avisar_costos_negativos(problema: ProblemaGrafo) -> list[Incidencia]:
             f"{', …' if len(negativas) > 3 else ''})."
         )
     return [
-        _advertencia(
+        crear_advertencia(
             f"{origen} → {destino}",
             mensaje,
             "Con costos negativos se excluyen UCS, Greedy y A*; BFS y DFS siguen "
@@ -573,12 +645,12 @@ def _avisar_no_conexo(problema: ProblemaGrafo) -> list[Incidencia]:
     if len(grupos) < 2:
         return []
     descripcion = "; ".join(
-        f"grupo {numero}: {_listar(grupo, 3)}"
+        f"grupo {numero}: {listar(grupo, 3)}"
         for numero, grupo in enumerate(grupos[:3], start=1)
     )
     resto = f"; y {len(grupos) - 3} grupos más" if len(grupos) > 3 else ""
     return [
-        _advertencia(
+        crear_advertencia(
             "raíz",
             f"El grafo no es conexo: tiene {len(grupos):,} grupos de nodos sin aristas "
             f"entre sí ({descripcion}{resto}).",
@@ -620,7 +692,7 @@ def _seleccion_de_grafo(
 ) -> list[Incidencia]:
     if valor is None:
         return [
-            _error(campo, f"Falta elegir el nodo {etiqueta}.", "Elige un nodo de la lista.")
+            crear_error(campo, f"Falta elegir el nodo {etiqueta}.", "Elige un nodo de la lista.")
         ]
     if isinstance(valor, str):
         if valor in p.adyacencia:
@@ -632,10 +704,10 @@ def _seleccion_de_grafo(
             f"{_valor(valor)}."
         )
     return [
-        _error(
+        crear_error(
             campo,
             mensaje,
-            "Elige uno de los nodos del grafo: " + _listar(list(p.adyacencia)) + ".",
+            "Elige uno de los nodos del grafo: " + listar(list(p.adyacencia)) + ".",
         )
     ]
 
@@ -655,11 +727,11 @@ def _seleccion_de_laberinto(
     p: ProblemaLaberinto, campo: str, etiqueta: str, valor: object
 ) -> list[Incidencia]:
     if valor is None:
-        return [_error(campo, f"Falta elegir la celda {etiqueta}.", "Indica fila y columna.")]
+        return [crear_error(campo, f"Falta elegir la celda {etiqueta}.", "Indica fila y columna.")]
     celda = _como_celda(valor)
     if celda is None:
         return [
-            _error(
+            crear_error(
                 campo,
                 f"La celda {etiqueta} debe ser una pareja (fila, columna) de números "
                 f"enteros, pero es {_valor(valor)}.",
@@ -672,7 +744,7 @@ def _seleccion_de_laberinto(
     if not (0 <= fila < len(matriz) and 0 <= columna < len(matriz[fila])):
         columnas = len(matriz[0]) if matriz else 0
         return [
-            _error(
+            crear_error(
                 campo,
                 f"La celda {etiqueta} {posicion} está fuera del laberinto, que "
                 f"tiene {_plural(len(matriz), 'fila', 'filas')} y "
@@ -682,7 +754,7 @@ def _seleccion_de_laberinto(
         ]
     if matriz[fila][columna] == 1:
         return [
-            _error(
+            crear_error(
                 campo,
                 f"La celda {etiqueta} {posicion} es una pared.",
                 "Elige una celda libre (valor 0).",

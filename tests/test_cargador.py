@@ -323,9 +323,9 @@ def test_mensajes_de_error_se_construyen_solo_si_se_muestran(
 ):
     """Un archivo hostil con millones de errores no debe formatear millones de mensajes."""
     llamadas = []
-    original = cargador._resumir
+    original = cargador.resumir
     monkeypatch.setattr(
-        cargador, "_resumir", lambda *a, **k: llamadas.append(1) or original(*a, **k)
+        cargador, "resumir", lambda *a, **k: llamadas.append(1) or original(*a, **k)
     )
     resultado = cargar_texto(texto)
     assert resultado.ok is False

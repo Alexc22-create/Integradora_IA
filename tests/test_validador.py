@@ -16,6 +16,8 @@ from integradora.datos.validador import (
     MAX_BYTES,
     MAX_NODOS,
     MAX_VARIABLES,
+    _nombres_de_nodos,
+    _vecinos_duplicados,
     validar_crudo,
     validar_problema,
     validar_seleccion,
@@ -147,6 +149,28 @@ def test_duplicados_se_detectan_tras_normalizar_los_nombres():
     assert resultado.ok
     mensajes = [a.mensaje for a in _advertencias(resultado)]
     assert sum("duplicado" in m for m in mensajes) == 1
+
+
+def test_validador_y_cargador_ven_los_mismos_nodos_y_duplicados():
+    """El validador cuenta y detecta repetidos sobre el crudo con la misma normalización
+    de nombres (entero → texto, texto tal cual) que usa el cargador al construir el grafo."""
+    texto = '{"1": [2, "2", "ñandú", 3], "2": ["1", "😀", "1"], "ñandú": [], "x y": [1]}'
+    datos = json.loads(texto)
+    resultado = cargar_texto(texto)
+    assert resultado.ok
+    adyacencia = resultado.problema.adyacencia
+    assert list(_nombres_de_nodos(datos)) == list(adyacencia)
+    repetidos = _vecinos_duplicados(datos)
+    assert repetidos == [("1", "2", 2), ("2", "1", 2)]
+    for origen, vecinos in datos.items():  # lo que el validador cuenta como repetido es lo que el cargador fundió
+        perdidos = sum(veces - 1 for o, _, veces in repetidos if o == origen)
+        assert perdidos == len(vecinos) - len(adyacencia[origen])
+
+    # Un booleano, null o decimal no es un nombre de nodo para ninguno de los dos
+    # (``True`` no se convierte en "1" ni en "True").
+    invalidos = '{"A": ["B", true, null, 1.5, 1], "B": []}'
+    assert list(_nombres_de_nodos(json.loads(invalidos))) == ["A", "B", "1"]
+    assert cargar_texto(invalidos).ok is False  # el cargador los rechaza como vecinos
 
 
 def test_muchos_duplicados_y_bucles_se_agrupan():

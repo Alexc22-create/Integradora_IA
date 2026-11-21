@@ -5,13 +5,14 @@ El cargador convierte el texto de un archivo en un ``Problema*`` de
 ``ResultadoCarga`` con al menos una incidencia de severidad ``error`` escrita
 en español. Las reglas de validación del contenido (límites de tamaño, costos
 negativos, bucles, conexidad, etc.) son responsabilidad de ``validador.py``,
-que ``cargar_texto`` invoca antes y después de normalizar.
+que ``cargar_texto`` invoca antes y después de normalizar. Los helpers de
+incidencias y de formato que comparten ambos módulos se definen en el
+validador; aquí se importan (``detectar_formato`` y ``Formato`` se reexportan).
 """
-import functools
 import json
 import math
 from pathlib import Path, PurePath
-from typing import Callable, Literal
+from typing import Callable
 
 from integradora.datos.modelos import (
     Heuristica,
@@ -25,9 +26,17 @@ from integradora.datos.modelos import (
 )
 from integradora.datos.validador import (
     MAX_BYTES,
+    Formato,  # se reexporta con detectar_formato: su ruta de importación histórica
+    crear_advertencia,
+    crear_error,
+    describir_tipo,
+    detectar_formato,
     forma_grafo,
-    parece_laberinto,
-    texto_seguro,
+    listar,
+    nombre_de_nodo,
+    nunca_lanza,
+    recortar,
+    resumir,
     validar_crudo,
     validar_problema,
 )
@@ -40,8 +49,6 @@ _CARPETA_EJEMPLOS = Path(__file__).resolve().parents[2] / "ejemplos"
 
 # Tras este número de errores el resto se resume en una sola advertencia.
 _MAX_ERRORES = 20
-
-Formato = Literal["grafo_lista", "grafo_costos", "laberinto", "optimizacion", "extendido"]
 
 _CAMPOS_ENTEROS_GA = ("poblacion", "generaciones", "elitismo", "semilla")
 _CAMPOS_PROBABILIDAD_GA = ("prob_cruce", "prob_mutacion")
@@ -79,76 +86,24 @@ _TRADUCCIONES_JSON = (
 # Utilidades de incidencias
 # ---------------------------------------------------------------------------
 
-def _error(ubicacion: str, mensaje: str, sugerencia: str = "") -> Incidencia:
-    return Incidencia(
-        "error", texto_seguro(ubicacion), texto_seguro(mensaje), texto_seguro(sugerencia)
-    )
-
-
-def _advertencia(ubicacion: str, mensaje: str, sugerencia: str = "") -> Incidencia:
-    return Incidencia(
-        "advertencia",
-        texto_seguro(ubicacion),
-        texto_seguro(mensaje),
-        texto_seguro(sugerencia),
-    )
-
-
 def _fallo(*incidencias: Incidencia) -> ResultadoCarga:
     """Resultado sin problema cargado."""
     return ResultadoCarga(problema=None, incidencias=list(incidencias))
 
 
-def _nunca_lanza(funcion):
-    """Garantiza que la función pública devuelva un ``ResultadoCarga``."""
-
-    @functools.wraps(funcion)
-    def envoltura(*args, **kwargs):
-        try:
-            return funcion(*args, **kwargs)
-        except Exception as exc:  # red de seguridad: nunca un traceback al usuario
-            return _fallo(
-                _error(
-                    "archivo",
-                    f"Ocurrió un error inesperado al leer el archivo ({type(exc).__name__}).",
-                    "Revisa que el contenido sea un JSON válido con alguno de los "
-                    f"formatos admitidos. Detalle técnico: {_recortar(str(exc), 120)}",
-                )
-            )
-
-    return envoltura
+def _fallo_inesperado(exc: Exception) -> ResultadoCarga:
+    return _fallo(
+        crear_error(
+            "archivo",
+            f"Ocurrió un error inesperado al leer el archivo ({type(exc).__name__}).",
+            "Revisa que el contenido sea un JSON válido con alguno de los "
+            f"formatos admitidos. Detalle técnico: {recortar(str(exc), 120)}",
+        )
+    )
 
 
-def _recortar(texto: str, largo: int = 40) -> str:
-    """Acorta un texto largo para que quepa en un mensaje."""
-    return texto if len(texto) <= largo else texto[: largo - 1] + "…"
-
-
-def _resumir(valor: object, largo: int = 40) -> str:
-    """Valor JSON escrito como en el archivo (``null``, ``true``, ``"2"``), acortado."""
-    if isinstance(valor, (list, dict)):
-        return _describir_tipo(valor)
-    return _recortar(json.dumps(valor, ensure_ascii=False), largo)
-
-
-def _listar(nombres: list[str], limite: int = 5) -> str:
-    """Lista de nombres entre comillas, con ``…`` si hay más de ``limite``."""
-    texto = ", ".join(f'"{_recortar(nombre, 30)}"' for nombre in nombres[:limite])
-    return texto + (", …" if len(nombres) > limite else "")
-
-
-def _describir_tipo(valor: object) -> str:
-    if valor is None:
-        return "null"
-    if isinstance(valor, bool):
-        return "un valor verdadero/falso"
-    if isinstance(valor, (int, float)):
-        return "un número"
-    if isinstance(valor, str):
-        return "un texto"
-    if isinstance(valor, list):
-        return "una lista"
-    return "un objeto"
+# Garantiza que la función pública devuelva siempre un ``ResultadoCarga``.
+_nunca_lanza = nunca_lanza(_fallo_inesperado)
 
 
 def _numero(valor: object) -> float | None:
@@ -215,7 +170,7 @@ def _incidencia_json_mal_formado(exc: json.JSONDecodeError) -> Incidencia:
         (es for ingles, es in _TRADUCCIONES_JSON if exc.msg.startswith(ingles)),
         exc.msg,
     )
-    return _error(
+    return crear_error(
         f"línea {exc.lineno}, columna {exc.colno}",
         f"El archivo no es un JSON válido: {explicacion} "
         f"(línea {exc.lineno}, columna {exc.colno}).",
@@ -236,73 +191,53 @@ def _leer_json(texto: str) -> tuple[object, Incidencia | None]:
     except json.JSONDecodeError as exc:
         return None, _incidencia_json_mal_formado(exc)
     except RecursionError:
-        return None, _error(
+        return None, crear_error(
             "archivo",
             "El JSON está anidado a demasiada profundidad para poder leerlo.",
             "Un grafo, un laberinto o una función no necesitan tantos niveles.",
         )
     except _ClaveDuplicada as exc:
-        return None, _error(
+        return None, crear_error(
             "archivo",
-            f'La clave "{_recortar(exc.args[0])}" aparece más de una vez en el mismo objeto.',
+            f'La clave "{recortar(exc.args[0])}" aparece más de una vez en el mismo objeto.',
             "Cada nodo o campo debe escribirse una sola vez.",
         )
     except _ValorNoFinito as exc:
-        return None, _error(
+        return None, crear_error(
             "archivo",
-            f"El archivo contiene el valor no finito {_recortar(exc.args[0])}.",
+            f"El archivo contiene el valor no finito {recortar(exc.args[0])}.",
             "JSON no admite NaN, Infinity ni números fuera del rango de un decimal; "
             "usa números finitos.",
         )
     except ValueError as exc:  # p. ej. un entero con miles de dígitos
-        return None, _error(
+        return None, crear_error(
             "archivo",
             "El archivo contiene un valor que no se puede leer "
             "(por ejemplo, un número con demasiados dígitos).",
-            f"Usa números de tamaño razonable. Detalle técnico: {_recortar(str(exc), 80)}",
+            f"Usa números de tamaño razonable. Detalle técnico: {recortar(str(exc), 80)}",
         )
     return datos, None
 
 
 # ---------------------------------------------------------------------------
-# Detección de formato
+# Formato no reconocido (la detección, ``detectar_formato``, vive en el validador)
 # ---------------------------------------------------------------------------
-
-def detectar_formato(datos: object) -> Formato | None:
-    """Detecta el formato por la forma de los valores, no solo por las claves.
-
-    Un nodo llamado ``"laberinto"`` o ``"grafo"`` no confunde al detector
-    porque se examina el tipo de su valor. Devuelve ``None`` si no se reconoce.
-    """
-    if not isinstance(datos, dict) or not datos:
-        return None
-    if isinstance(datos.get("funcion_objetivo"), str):
-        return "optimizacion"
-    if parece_laberinto(datos):
-        return "laberinto"
-    forma = forma_grafo(datos)
-    if forma is not None:
-        return forma
-    if isinstance(datos.get("grafo"), dict):
-        return "extendido"
-    return None
-
 
 def _incidencia_formato_desconocido(datos: object) -> Incidencia:
     if not isinstance(datos, dict):
-        return _error(
+        return crear_error(
             "raíz",
             "La raíz del archivo debe ser un objeto JSON ({ ... }), "
-            f"pero es {_describir_tipo(datos)}.",
+            f"pero es {describir_tipo(datos)}.",
             _SUGERENCIA_FORMATOS,
         )
     if not datos:
-        return _error(
+        return crear_error(
             "raíz",
             "El objeto raíz está vacío: no hay nodos, laberinto ni función.",
             _SUGERENCIA_FORMATOS,
         )
-    return _error(
+    return crear_error(
         "raíz",
         "No se reconoce el formato del archivo: los valores no son todos listas de "
         "vecinos ni todos objetos con costos, y no hay una clave 'laberinto', "
@@ -329,7 +264,7 @@ class _Lector:
 
     def error(self, ubicacion: str, mensaje: str, sugerencia: str = "") -> None:
         if self._errores < _MAX_ERRORES:
-            self.incidencias.append(_error(ubicacion, mensaje, sugerencia))
+            self.incidencias.append(crear_error(ubicacion, mensaje, sugerencia))
         self._errores += 1
 
     def error_perezoso(self, construir: Callable[[], tuple[str, str, str]]) -> None:
@@ -344,17 +279,14 @@ class _Lector:
             self._errores += 1
 
     def advertencia(self, ubicacion: str, mensaje: str, sugerencia: str = "") -> None:
-        self.incidencias.append(_advertencia(ubicacion, mensaje, sugerencia))
+        self.incidencias.append(crear_advertencia(ubicacion, mensaje, sugerencia))
 
     def nombre(self, valor: object) -> str | None:
-        """Nombre de nodo como texto: el texto se conserva tal cual y un entero se convierte."""
-        if isinstance(valor, str):
-            return valor
-        if isinstance(valor, int) and not isinstance(valor, bool):
-            texto = str(valor)
+        """Nombre de nodo (ver ``nombre_de_nodo``); anota los que eran números."""
+        texto = nombre_de_nodo(valor)
+        if texto is not None and not isinstance(valor, str):
             self.numericos[texto] = None
-            return texto
-        return None
+        return texto
 
     def cerrar(self) -> list[Incidencia]:
         """Añade las advertencias agregadas y devuelve todas las incidencias."""
@@ -362,7 +294,7 @@ class _Lector:
             self.advertencia(
                 "raíz",
                 "Se convirtieron a texto los nombres de nodo escritos como número: "
-                f"{_listar(list(self.numericos))}.",
+                f"{listar(list(self.numericos))}.",
                 "Los nombres de nodo son siempre texto; escríbelos entre comillas.",
             )
         if self._errores > _MAX_ERRORES:
@@ -387,7 +319,7 @@ def _normalizar_adyacencia(
                     lector.error_perezoso(
                         lambda: (
                             f"{origen}[{posicion}]",
-                            f'El vecino {_resumir(vecino)} del nodo "{origen}" no es un '
+                            f'El vecino {resumir(vecino)} del nodo "{origen}" no es un '
                             "nombre de nodo válido.",
                             "Los vecinos deben ser texto (o un número entero).",
                         )
@@ -402,7 +334,7 @@ def _normalizar_adyacencia(
                         lambda: (
                             f"{origen} → {vecino}",
                             f'El costo de la arista "{origen}" → "{vecino}" no es un '
-                            f"número finito (vale {_resumir(costo)}).",
+                            f"número finito (vale {resumir(costo)}).",
                             "Escribe el costo como un número, por ejemplo 2 o 3.5.",
                         )
                     )
@@ -420,7 +352,7 @@ def _normalizar_adyacencia(
     if creados:
         lector.advertencia(
             "raíz",
-            f"Los nodos {_listar(creados)} aparecen como vecinos pero no tienen "
+            f"Los nodos {listar(creados)} aparecen como vecinos pero no tienen "
             "entrada propia; se crearon como nodos sin salidas.",
             "Añade una entrada para cada nodo (puede ser una lista vacía).",
         )
@@ -544,7 +476,7 @@ def _leer_posiciones(
     if invalidos:
         lector.advertencia(
             "posiciones",
-            f"Se ignoraron las posiciones de {_listar(invalidos)}: cada una debe ser "
+            f"Se ignoraron las posiciones de {listar(invalidos)}: cada una debe ser "
             "[x, y] con dos números.",
         )
     return posiciones or None
@@ -634,7 +566,7 @@ def _construir_laberinto(lector: _Lector, datos: dict) -> ProblemaLaberinto | No
                 lector.error(
                     f"laberinto[{fila_indice}][{columna}]",
                     f"La celda (fila {fila_indice}, columna {columna}) vale "
-                    f"{_resumir(celda)} y debe ser un número entero.",
+                    f"{resumir(celda)} y debe ser un número entero.",
                     "Usa 0 para una celda libre y 1 para una pared.",
                 )
                 return None
@@ -698,14 +630,14 @@ def _leer_parametros(lector: _Lector, crudo: object) -> ParametrosGA:
         if leido is None:
             lector.error(
                 f"parametros.{campo}",
-                f"El parámetro '{campo}' debe ser {esperado} (vale {_resumir(valor)}).",
+                f"El parámetro '{campo}' debe ser {esperado} (vale {resumir(valor)}).",
             )
             continue
         valores[campo] = leido
     if desconocidos:  # una sola advertencia, aunque el archivo traiga miles
         lector.advertencia(
             "parametros",
-            f"Parámetros desconocidos (se ignoran): {_listar(desconocidos)}.",
+            f"Parámetros desconocidos (se ignoran): {listar(desconocidos)}.",
             "Los parámetros válidos son: "
             + ", ".join(_CAMPOS_ENTEROS_GA + _CAMPOS_PROBABILIDAD_GA)
             + ".",
@@ -796,7 +728,7 @@ def cargar_texto(texto: str) -> ResultadoCarga:
         texto = texto[1:]
     if not texto.strip():
         return _fallo(
-            _error(
+            crear_error(
                 "archivo",
                 "El archivo está vacío.",
                 "Sube un archivo JSON con un grafo, un laberinto o una función.",
@@ -833,7 +765,7 @@ def cargar_archivo(nombre: str, contenido: bytes) -> ResultadoCarga:
             f'La extensión "{extension}"' if extension else "Un archivo sin extensión"
         )
         return _fallo(
-            _error(
+            crear_error(
                 "archivo",
                 f"{detalle} no es compatible con este programa.",
                 "Usa un archivo con extensión " + ", ".join(EXTENSIONES_ADMITIDAS) + ".",
@@ -841,7 +773,7 @@ def cargar_archivo(nombre: str, contenido: bytes) -> ResultadoCarga:
         )
     if len(contenido) > MAX_BYTES:
         return _fallo(
-            _error(
+            crear_error(
                 "archivo",
                 "El archivo supera el tamaño máximo permitido de "
                 f"{MAX_BYTES // (1024 * 1024)} MB (tiene {len(contenido):,} bytes).",
@@ -852,7 +784,7 @@ def cargar_archivo(nombre: str, contenido: bytes) -> ResultadoCarga:
         texto = contenido.decode("utf-8-sig")  # acepta UTF-8 con o sin BOM
     except UnicodeDecodeError as exc:
         return _fallo(
-            _error(
+            crear_error(
                 "archivo",
                 "El archivo no está codificado en UTF-8 "
                 f"(byte no válido en la posición {exc.start}).",
@@ -878,9 +810,9 @@ def cargar_ejemplo(nombre: str) -> ResultadoCarga:
     disponibles = listar_ejemplos()
     if nombre not in disponibles:
         return _fallo(
-            _error(
+            crear_error(
                 "ejemplo",
-                f'No existe el ejemplo "{_recortar(str(nombre))}".',
+                f'No existe el ejemplo "{recortar(str(nombre))}".',
                 "Ejemplos disponibles: " + (", ".join(disponibles) or "ninguno") + ".",
             )
         )
@@ -888,6 +820,6 @@ def cargar_ejemplo(nombre: str) -> ResultadoCarga:
         contenido = (_CARPETA_EJEMPLOS / nombre).read_bytes()
     except OSError as exc:
         return _fallo(
-            _error("ejemplo", f'No se pudo leer el ejemplo "{nombre}": {exc.strerror}.')
+            crear_error("ejemplo", f'No se pudo leer el ejemplo "{nombre}": {exc.strerror}.')
         )
     return cargar_archivo(nombre, contenido)
