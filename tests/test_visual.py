@@ -1,13 +1,16 @@
 """Pruebas de la visualización de grafos y laberintos."""
+import ast
 import io
 import math
 import time
+from pathlib import Path
 
 import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
 import networkx as nx
 import numpy as np
 import pytest
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.collections import LineCollection, PathCollection
 from matplotlib.figure import Figure
 from matplotlib.patches import FancyArrowPatch
@@ -17,6 +20,9 @@ from integradora.busqueda.espacio import crear_espacio
 from integradora.busqueda.resultado import ResultadoBusqueda
 from integradora.datos.cargador import cargar_ejemplo
 from integradora.datos.modelos import Heuristica, ProblemaGrafo, ProblemaLaberinto
+from integradora.visual import estilo
+from integradora.visual import grafo as modulo_grafo
+from integradora.visual import laberinto as modulo_laberinto
 from integradora.visual.estilo import (
     COLOR_INICIO,
     COLOR_NODO,
@@ -861,3 +867,226 @@ def test_dibujar_laberinto_sin_inicio_ni_objetivo_en_ningun_lado():
     assert len(fig.axes) == 1
     assert not _es_color(_color_de_celda(fig, 0, 0), COLOR_INICIO)
     _renderizar(fig)
+
+
+# ---------------------------------------------------------------------------
+# Texto de usuario: el ``$`` de un nombre o un costo no debe activar mathtext
+# ---------------------------------------------------------------------------
+
+# Nombres y valores que matplotlib podría interpretar (``$...$`` es matemática).
+TEXTOS_HOSTILES = [
+    r"$\foo$", "$", "$$", "a$b$c", r"\$", r"\\$", "a$b", "$x$", "%", "_", "^", "{", "}",
+    "a_b^c", r"\n", "$a$ y $b$",
+]
+
+
+@pytest.mark.parametrize("texto", TEXTOS_HOSTILES)
+def test_dibujar_grafo_nombre_con_dolar_se_renderiza_como_st_pyplot(texto):
+    p = _grafo({texto: ["b"], "b": []}, objetivo="b")
+    fig = dibujar_grafo(p, _bfs(p, texto, "b"), texto, "b")
+    _renderizar(fig)  # savefig: lo que hace st.pyplot
+
+
+@pytest.mark.parametrize("texto", TEXTOS_HOSTILES)
+def test_dibujar_grafo_costo_con_dolar_se_renderiza(texto):
+    for dirigido in (True, False):
+        p = ProblemaGrafo({"a": {"b": texto}, "b": {}}, dirigido, True, "grafo")
+        fig = dibujar_grafo(p)
+        assert len(fig.axes[0].texts) == 3  # dos nombres y un costo
+        _renderizar(fig)
+
+
+@pytest.mark.parametrize("texto", TEXTOS_HOSTILES)
+def test_dibujar_grafo_h_con_dolar_se_renderiza(texto):
+    p = _grafo({"a": ["b"], "b": []}, objetivo="b")
+    p.heuristica = Heuristica("b", {"a": texto, "b": 0.0})
+    _renderizar(dibujar_grafo(p))
+
+
+def test_dibujar_grafo_dolar_en_nombre_de_un_archivo_cargado():
+    # El caso del informe de revisión: pasa la carga sin incidencias y debe poder dibujarse.
+    p = _problema("grafo_lista.json")
+    p.adyacencia = {r"$\foo$": {"B": 1.0}, "B": {}}
+    _renderizar(dibujar_grafo(p, _resultado(ruta=[r"$\foo$", "B"], orden=[r"$\foo$"])))
+
+
+def _extension(fig: Figure, texto) -> tuple[float, float]:
+    return texto.get_window_extent(fig.canvas.get_renderer()).size
+
+
+@pytest.mark.parametrize("texto", TEXTOS_HOSTILES)
+def test_el_texto_que_se_ve_es_el_nombre_original(texto):
+    """Lo dibujado mide lo mismo que el nombre tal cual, sin interpretar (``parse_math=False``):
+    ``a$b$c`` no sale como ``a`` + ``b`` en cursiva matemática + ``c``, ni con barras de más."""
+    p = _grafo({texto: [], "otro": []})
+    fig = dibujar_grafo(p)
+    FigureCanvasAgg(fig)
+    fig.canvas.draw()
+    dibujado = next(t for t in fig.axes[0].texts if t.get_text() == estilo.texto_seguro(texto))
+    original = fig.text(0.5, 0.5, texto, fontsize=dibujado.get_fontsize(), parse_math=False)
+    assert _extension(fig, dibujado) == pytest.approx(_extension(fig, original))
+
+
+def test_texto_seguro_escapa_cada_dolar_y_no_toca_el_resto():
+    assert estilo.texto_seguro("a$b") == "a\\$b"
+    assert estilo.texto_seguro("$$") == "\\$\\$"
+    for texto in ("", "A", "n_1", "x^2", "100%", "{a}", "a\\b", "visita=3\nh=2"):
+        assert estilo.texto_seguro(texto) == texto
+
+
+def test_texto_seguro_con_lo_que_no_es_texto():
+    assert estilo.texto_seguro(5) == "5"
+    assert estilo.texto_seguro(None) == "None"
+
+
+# ``Patch`` es donde la leyenda recibe su texto (``fig.legend`` solo recibe las muestras).
+_LLAMADAS_CON_TEXTO = {
+    "text", "set_title", "suptitle", "annotate", "Patch", "draw_networkx_labels",
+    "draw_networkx_edge_labels",
+}
+
+
+def test_todo_texto_que_llega_a_matplotlib_pasa_por_texto_seguro():
+    """Guarda contra un ``ax.text``, título, leyenda o etiqueta nuevos que se olviden de
+    ``texto_seguro``: cada llamada que crea un texto debe nombrarla entre sus argumentos."""
+    encontradas, sin_proteger = [], []
+    for modulo in (modulo_grafo, modulo_laberinto, estilo):
+        arbol = ast.parse(Path(modulo.__file__).read_text(encoding="utf-8"))
+        for nodo in ast.walk(arbol):
+            if not isinstance(nodo, ast.Call):
+                continue
+            funcion = nodo.func
+            nombre = getattr(funcion, "attr", None) or getattr(funcion, "id", "")
+            if nombre not in _LLAMADAS_CON_TEXTO:
+                continue
+            encontradas.append((modulo.__name__, nombre, nodo.lineno))
+            usa_helper = any(
+                isinstance(parte, ast.Name) and parte.id == "texto_seguro"
+                for parte in ast.walk(nodo)
+            )
+            if not usa_helper:
+                sin_proteger.append((modulo.__name__, nombre, nodo.lineno))
+    assert len(encontradas) >= 6  # que la prueba no pase por no encontrar nada
+    assert not sin_proteger
+
+
+# ---------------------------------------------------------------------------
+# Capas muy pobladas (árbol binario completo): nada se encima
+# ---------------------------------------------------------------------------
+
+
+def _arbol_binario(nodos: int) -> ProblemaGrafo:
+    """Árbol binario completo (por niveles) de ``nodos`` nodos n0, n1, ..."""
+    return _grafo(
+        {
+            f"n{i}": [f"n{hijo}" for hijo in (2 * i + 1, 2 * i + 2) if hijo < nodos]
+            for i in range(nodos)
+        },
+        tipo="arbol",
+    )
+
+
+def _geometria_de_nodos(fig: Figure) -> tuple[float, float]:
+    """(diámetro del nodo con su borde, paso vertical entre vecinos de una capa), ambos en
+    unidades de datos y con el tamaño final de la figura."""
+    ax = fig.axes[0]
+    nodos = ax.collections[0]
+    alto_en_puntos = ax.get_position().height * fig.get_figheight() * 72
+    ymin, ymax = ax.get_ylim()
+    datos_por_punto = (ymax - ymin) / alto_en_puntos
+    diametro = math.sqrt(max(nodos.get_sizes())) + max(nodos.get_linewidths())
+    capas: dict[float, list[float]] = {}
+    for x, y in nodos.get_offsets():
+        capas.setdefault(round(float(x), 6), []).append(float(y))
+    paso = min(
+        b - a for ys in capas.values() if len(ys) > 1 for a, b in zip(sorted(ys), sorted(ys)[1:])
+    )
+    return diametro * datos_por_punto, paso
+
+
+@pytest.mark.parametrize("nodos", [31, 63, 127])
+def test_arbol_binario_el_diametro_de_los_nodos_cabe_en_el_paso_de_la_capa(nodos):
+    p = _arbol_binario(nodos)
+    fig = dibujar_grafo(p, _bfs(p, "n0", f"n{nodos - 1}"))
+    diametro, paso = _geometria_de_nodos(fig)
+    assert diametro < paso  # hay hueco entre un nodo y el siguiente de su capa
+
+
+@pytest.mark.parametrize("nodos", [31, 63])
+def test_arbol_binario_las_etiquetas_no_se_encimen(nodos):
+    p = _arbol_binario(nodos)
+    fig = dibujar_grafo(p, _bfs(p, "n0", f"n{nodos - 1}"))
+    FigureCanvasAgg(fig)
+    fig.canvas.draw()
+    cajas = [t.get_window_extent(fig.canvas.get_renderer()) for t in fig.axes[0].texts]
+    assert len(cajas) == nodos
+    encimadas = [
+        (a, b) for i, a in enumerate(cajas) for b in cajas[i + 1:] if a.overlaps(b)
+    ]
+    assert encimadas == []
+
+
+@pytest.mark.parametrize("nodos", [31, 63])
+def test_arbol_binario_con_h_las_etiquetas_de_tres_lineas_no_se_encimen(nodos):
+    p = _arbol_binario(nodos)
+    p.heuristica = Heuristica(f"n{nodos - 1}", {f"n{i}": float(nodos - i) for i in range(nodos)})
+    fig = dibujar_grafo(p, _bfs(p, "n0", f"n{nodos - 1}"))
+    assert "n3\nvisita=4\nh=" in "".join(_textos(fig))
+    FigureCanvasAgg(fig)
+    fig.canvas.draw()
+    cajas = [t.get_window_extent(fig.canvas.get_renderer()) for t in fig.axes[0].texts]
+    assert not [(a, b) for i, a in enumerate(cajas) for b in cajas[i + 1:] if a.overlaps(b)]
+
+
+@pytest.mark.parametrize("nodos", [31, 63])
+def test_arbol_binario_conserva_el_texto_de_las_etiquetas(nodos):
+    p = _arbol_binario(nodos)
+    resultado = _bfs(p, "n0", f"n{nodos - 1}")
+    textos = _textos(dibujar_grafo(p, resultado))
+    assert "n0\nvisita=1" in textos
+    assert f"n{nodos - 1}\nvisita={nodos}" in textos
+
+
+def test_arbol_binario_de_2047_nodos_se_dibuja_rapido_y_con_nodos_diminutos():
+    p = _arbol_binario(2047)  # capa de 1024 nodos: el paso entre vecinos es menor que 1 punto
+    resultado = _bfs(p, "n0", "n2046")
+    inicio = time.perf_counter()
+    fig = dibujar_grafo(p, resultado)
+    _renderizar(fig)
+    assert time.perf_counter() - inicio < 10
+    tamano = fig.axes[0].collections[0].get_sizes()[0]
+    assert modulo_grafo.TAMANO_MINIMO <= tamano < 20000 / 2047
+    assert len(_textos(fig)) == 0 and len(fig.axes[0].collections[0].get_facecolor()) == 2047
+
+
+def test_el_alto_de_la_figura_crece_con_la_capa_mas_poblada_y_tiene_tope():
+    def alto(problema):
+        return dibujar_grafo(problema).get_figheight()
+
+    assert alto(_problema("arbol_dirigido.json")) == 7  # capas de 2 nodos: alto de siempre
+    assert alto(_arbol_binario(15)) == 7
+    assert 7 < alto(_arbol_binario(31)) < alto(_arbol_binario(63))
+    assert alto(_arbol_binario(63)) <= 14
+    assert alto(_arbol_binario(127)) == 14  # tope
+    assert alto(_arbol_binario(2047)) == 14  # incluso con más de 150 nodos
+
+
+def test_el_ancho_de_la_figura_y_los_layouts_sin_capas_no_cambian():
+    assert dibujar_grafo(_arbol_binario(63)).get_figwidth() == 10
+    for ejemplo in ("grafo_lista.json", "grafo_extendido.json", "grafo_costos.json"):
+        assert tuple(dibujar_grafo(_problema(ejemplo)).get_size_inches()) == (10, 7)
+    assert tuple(dibujar_grafo(_ciclo(100)).get_size_inches()) == (10, 7)
+
+
+def test_los_nodos_de_un_grafo_sin_capas_conservan_su_tamano():
+    # Sin capas el tamaño sale solo del número de nodos (8 nodos: 2600; 20 nodos: 2000).
+    lista = dibujar_grafo(_problema("grafo_lista.json"))
+    assert lista.axes[0].collections[0].get_sizes()[0] == 2600
+    ciclo = dibujar_grafo(_ciclo(20))
+    assert ciclo.axes[0].collections[0].get_sizes()[0] == 2000
+
+
+def test_arbol_dirigido_pequeno_conserva_tamano_de_nodo_y_una_coleccion():
+    fig = dibujar_grafo(_problema("arbol_dirigido.json"))
+    assert fig.axes[0].collections[0].get_sizes()[0] == 2600
+    assert sum(isinstance(c, PathCollection) for c in fig.axes[0].collections) == 1

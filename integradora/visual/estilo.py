@@ -30,12 +30,38 @@ MAX_NODOS_DETALLE = 150
 MAX_ARISTAS_DETALLE = 300
 MAX_CELDAS_NUMEROS = 400
 
+# Márgenes de la figura (fracciones de su alto): el eje va entre ``_BORDE_INFERIOR`` y
+# ``_BORDE_SUPERIOR``; si hay leyenda, el borde inferior sube a ``_BORDE_CON_LEYENDA``.
+_BORDE_SUPERIOR = 0.93
+_BORDE_INFERIOR = 0.03
+_BORDE_CON_LEYENDA = 0.10
+
+# Fracción del alto de la figura que ocupa el eje en el caso más ajustado (con leyenda).
+FRACCION_ALTO_EJE = _BORDE_SUPERIOR - _BORDE_CON_LEYENDA
+
+
+def texto_seguro(texto: object) -> str:
+    """``texto`` listo para ponerlo en matplotlib tal como está escrito.
+
+    Matplotlib interpreta como matemática (mathtext) lo que va entre dos ``$``: ``a$b$c``
+    sale con la ``b`` en cursiva y ``$\\foo$`` lanza ``ValueError`` al guardar la figura.
+    Aquí cada ``$`` se escapa como ``\\$``, que matplotlib dibuja como un ``$`` literal.
+
+    Hay que aplicarla UNA vez, en el último momento, a todo texto que pueda traer datos
+    del usuario (nombres de nodos, costos, valores de ``h``) o que interpole alguno; el
+    resto de los caracteres especiales (``_``, ``^``, ``{``, ``%``...) solo importan dentro
+    de ``$...$`` y quedan inofensivos. Aplicada dos veces dejaría una barra visible de más.
+    """
+    return str(texto).replace("$", "\\$")
+
 
 def nueva_figura(ancho: float, alto: float) -> tuple[Figure, Axes]:
     """Figura vacía con un solo eje de dibujo (``fig.axes[0]``) y márgenes mínimos."""
     fig = Figure(figsize=(ancho, alto))
     ax = fig.add_subplot(111)
-    fig.subplots_adjust(left=0.02, right=0.98, top=0.93, bottom=0.03)
+    fig.subplots_adjust(
+        left=0.02, right=0.98, top=_BORDE_SUPERIOR, bottom=_BORDE_INFERIOR
+    )
     return fig, ax
 
 
@@ -44,9 +70,10 @@ def agregar_leyenda(fig: Figure, entradas: list[tuple[str, str]]) -> None:
     if not entradas:
         return
     muestras = [
-        Patch(facecolor=color, edgecolor=COLOR_BORDE, label=texto) for texto, color in entradas
+        Patch(facecolor=color, edgecolor=COLOR_BORDE, label=texto_seguro(texto))
+        for texto, color in entradas
     ]
     fig.legend(
         handles=muestras, loc="lower center", ncol=len(muestras), frameon=False, fontsize=9
     )
-    fig.subplots_adjust(bottom=0.1)
+    fig.subplots_adjust(bottom=_BORDE_CON_LEYENDA)

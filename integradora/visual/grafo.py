@@ -25,10 +25,12 @@ from integradora.visual.estilo import (
     COLOR_NODO,
     COLOR_OBJETIVO,
     COLOR_RUTA,
+    FRACCION_ALTO_EJE,
     MAX_ARISTAS_DETALLE,
     MAX_NODOS_DETALLE,
     agregar_leyenda,
     nueva_figura,
+    texto_seguro,
 )
 
 # Semilla fija: el mismo grafo se dibuja siempre igual.
@@ -36,6 +38,23 @@ SEMILLA_LAYOUT = 42
 
 # Curvatura (``rad`` de matplotlib) de las flechas cuando hay aristas en ambos sentidos.
 RADIO_CURVA = 0.15
+
+# Figura: 10 pulgadas de ancho y, de alto, 7 (o más si una capa del layout por capas tiene
+# tantos nodos que no cabrían: ``ALTO_POR_NODO_DE_CAPA`` por nodo de la capa más poblada,
+# con tope en ``ALTO_MAXIMO``). Los ejes dejan ``MARGEN_EJES`` de aire a cada lado.
+ANCHO_FIGURA = 10.0
+ALTO_FIGURA = 7.0
+ALTO_MAXIMO = 14.0
+ALTO_POR_NODO_DE_CAPA = 0.6
+MARGEN_EJES = 0.12
+
+# Un nodo ocupa como mucho ``FRACCION_DE_PASO`` del paso entre dos nodos vecinos de una
+# capa (con su borde de hasta ``GROSOR_BORDE_RUTA`` puntos); el texto nunca baja de
+# ``LETRA_MINIMA`` puntos ni el nodo de ``TAMANO_MINIMO`` puntos².
+FRACCION_DE_PASO = 0.85
+GROSOR_BORDE_RUTA = 2.8
+LETRA_MINIMA = 5
+TAMANO_MINIMO = 4.0
 
 Punto = tuple[float, float]
 
@@ -145,12 +164,13 @@ def _elegir_raiz(problema: ProblemaGrafo, grafo: nx.Graph, nodos: list[str], ini
 
 def _layout_por_capas(
     problema: ProblemaGrafo, grafo: nx.Graph, nodos: list[str], inicio
-) -> dict[str, Punto]:
+) -> tuple[dict[str, Punto], int]:
     """x = profundidad BFS desde la raíz; y reparte los nodos de cada capa alrededor de 0.
 
     Dentro de la capa, los nodos van en el orden en que BFS los descubre (los hijos de
     un mismo padre quedan juntos); el primero arriba. Lo inalcanzable desde la raíz va
-    junto en la capa siguiente a la última.
+    junto en la capa siguiente a la última. Devuelve también cuántos nodos tiene la capa
+    más poblada, de lo que depende el tamaño de los nodos y de la figura.
     """
     raiz = _elegir_raiz(problema, grafo, nodos, inicio)
     profundidad = {raiz: 0}
@@ -173,7 +193,7 @@ def _layout_por_capas(
     for x, capa in enumerate(capas):
         for i, nodo in enumerate(capa):
             layout[nodo] = (float(x), (len(capa) - 1) / 2 - i)
-    return {nodo: layout[nodo] for nodo in nodos}
+    return {nodo: layout[nodo] for nodo in nodos}, max(len(capa) for capa in capas)
 
 
 def _layout_general(grafo: nx.Graph) -> dict[str, Punto]:
@@ -191,18 +211,19 @@ def _layout_general(grafo: nx.Graph) -> dict[str, Punto]:
 
 def _layout(
     problema: ProblemaGrafo, grafo: nx.Graph, nodos: list[str], inicio
-) -> dict[str, Punto]:
+) -> tuple[dict[str, Punto], int]:
+    """Layout y nodos de la capa más poblada (0 si el layout no es por capas)."""
     dadas = _posiciones_dadas(problema, nodos)
     if len(dadas) == len(nodos):
-        return dadas
+        return dadas, 0
     if dadas:
-        return _completar_posiciones(grafo, nodos, dadas)
+        return _completar_posiciones(grafo, nodos, dadas), 0
     por_capas = problema.tipo == "arbol" or (
         problema.dirigido and nx.is_directed_acyclic_graph(grafo)
     )
     if por_capas:
         return _layout_por_capas(problema, grafo, nodos, inicio)
-    return _layout_general(grafo)
+    return _layout_general(grafo), 0
 
 
 def calcular_layout(problema: ProblemaGrafo, inicio: str | None = None) -> dict[str, Punto]:
@@ -219,7 +240,7 @@ def calcular_layout(problema: ProblemaGrafo, inicio: str | None = None) -> dict[
     nodos = _nodos(problema)
     if not nodos:
         return {}
-    return _layout(problema, _construir(problema, nodos), nodos, inicio)
+    return _layout(problema, _construir(problema, nodos), nodos, inicio)[0]
 
 
 # ---------------------------------------------------------------------------
@@ -227,17 +248,45 @@ def calcular_layout(problema: ProblemaGrafo, inicio: str | None = None) -> dict[
 # ---------------------------------------------------------------------------
 
 
-def _dimensiones(cantidad: int) -> tuple[float, int]:
-    """(tamaño del nodo en puntos², tamaño de letra) según cuántos nodos hay."""
+def _alto_de_figura(mayor_capa: int) -> float:
+    """Alto de la figura: el de siempre, o más si hay una capa con muchos nodos."""
+    return min(ALTO_MAXIMO, max(ALTO_FIGURA, ALTO_POR_NODO_DE_CAPA * mayor_capa))
+
+
+def _paso_vertical(mayor_capa: int, alto: float) -> float:
+    """Puntos entre dos nodos vecinos de la capa más poblada, con el tamaño final de la
+    figura (los nodos de una capa están a 1.0 en y y el eje deja ``MARGEN_EJES`` a cada lado)."""
+    puntos_de_eje = alto * FRACCION_ALTO_EJE * 72
+    return puntos_de_eje / ((mayor_capa - 1) * (1 + 2 * MARGEN_EJES))
+
+
+def _dimensiones(
+    cantidad: int, mayor_capa: int = 0, alto: float = ALTO_FIGURA, lineas: int = 1
+) -> tuple[float, int]:
+    """(tamaño del nodo en puntos², tamaño de letra) según cuántos nodos hay y, en un
+    layout por capas, cuántos tiene la capa más poblada.
+
+    El tamaño sale del número de nodos, pero un nodo nunca pasa del paso entre vecinos de
+    su capa (así no se encima con el de al lado) y la letra se reduce hasta que caben las
+    ``lineas`` de la etiqueta en ese paso. Sin capas (``mayor_capa`` 0 o 1) no hay tope.
+    """
     if cantidad <= 12:
-        return 2600, 10
-    if cantidad <= 30:
-        return 2000, 9
-    if cantidad <= 60:
-        return 1100, 7
-    if cantidad <= MAX_NODOS_DETALLE:
-        return 600, 6
-    return max(4.0, 20000 / cantidad), 0
+        tamano, letra = 2600.0, 10
+    elif cantidad <= 30:
+        tamano, letra = 2000.0, 9
+    elif cantidad <= 60:
+        tamano, letra = 1100.0, 7
+    elif cantidad <= MAX_NODOS_DETALLE:
+        tamano, letra = 600.0, 6
+    else:
+        tamano, letra = 20000.0 / cantidad, 0
+    if mayor_capa > 1:
+        paso = _paso_vertical(mayor_capa, alto)
+        diametro = max(0.0, FRACCION_DE_PASO * paso - GROSOR_BORDE_RUTA)
+        tamano = min(tamano, diametro**2)
+        if letra:
+            letra = min(letra, max(LETRA_MINIMA, int(paso / (1.3 * lineas))))
+    return max(tamano, TAMANO_MINIMO), letra
 
 
 def _numeros_de_visita(resultado: ResultadoBusqueda | None) -> dict[str, int]:
@@ -312,7 +361,8 @@ def _dibujar_aristas(
     opciones = {"ax": ax, "node_size": tam_nodo, "arrows": con_flechas}
     if con_flechas:
         estilo = f"arc3,rad={_radio_de_curvatura(grafo)}"
-        opciones.update(arrowstyle="-|>", arrowsize=16, connectionstyle=estilo)
+        punta = min(16, max(6, round(0.6 * math.sqrt(tam_nodo))))  # nunca mayor que el nodo
+        opciones.update(arrowstyle="-|>", arrowsize=punta, connectionstyle=estilo)
     for lista, color, ancho in ((otras, COLOR_ARISTA, 1.3), (aristas_ruta, COLOR_RUTA, 3.2)):
         if lista:
             nx.draw_networkx_edges(
@@ -342,7 +392,8 @@ def _dibujar_costos(
             y = (y1 + y2) / 2 - 0.5 * radio * (x2 - x1)
         x, y = pantalla.inverted().transform((x, y))
         ax.text(
-            x, y, _formato(costo), ha="center", va="center", fontsize=max(tam_letra - 1, 6),
+            x, y, texto_seguro(_formato(costo)), ha="center", va="center",
+            fontsize=max(tam_letra - 1, 6),
             color="#333333", bbox={"boxstyle": "round,pad=0.2", "fc": "white", "ec": "none"},
         )
 
@@ -367,7 +418,7 @@ def _estilo_de_nodos(
         else:
             rellenos.append(COLOR_NODO)
         bordes.append(COLOR_RUTA if nodo in nodos_ruta else COLOR_BORDE)
-        grosores.append(2.8 if nodo in nodos_ruta else 1.0)
+        grosores.append(GROSOR_BORDE_RUTA if nodo in nodos_ruta else 1.0)
     return rellenos, bordes, grosores
 
 
@@ -405,22 +456,31 @@ def dibujar_grafo(
     lanzan excepciones. La figura se crea sin pyplot y no hay que cerrarla.
     """
     nodos = _nodos(problema)
-    fig, ax = nueva_figura(10, 7)
-    ax.set_axis_off()
     if not nodos:
-        ax.set_title("Grafo vacío", fontsize=10)
+        fig, ax = nueva_figura(ANCHO_FIGURA, ALTO_FIGURA)
+        ax.set_axis_off()
+        ax.set_title(texto_seguro("Grafo vacío"), fontsize=10)
         return fig
 
     inicio = problema.inicio if inicio is None else inicio
     objetivo = problema.objetivo if objetivo is None else objetivo
     grafo = _construir(problema, nodos)
-    layout = _layout(problema, grafo, nodos, inicio)
+    layout, mayor_capa = _layout(problema, grafo, nodos, inicio)
+    alto = _alto_de_figura(mayor_capa)
+    fig, ax = nueva_figura(ANCHO_FIGURA, alto)
+    ax.set_axis_off()
 
     grande = len(nodos) > MAX_NODOS_DETALLE
     denso = grafo.number_of_edges() > MAX_ARISTAS_DETALLE
     con_detalle_de_aristas = not grande and not denso
-    tam_nodo, tam_letra = _dimensiones(len(nodos))
     nodos_ruta, aristas_ruta = _ruta_en_el_grafo(resultado, grafo)
+    etiquetas = {}
+    if not grande:
+        heuristica = problema.heuristica
+        mostrar_h = heuristica is not None and (objetivo is None or objetivo == heuristica.objetivo)
+        etiquetas = _etiquetas(problema, nodos, _numeros_de_visita(resultado), mostrar_h)
+    lineas = max((etiqueta.count("\n") + 1 for etiqueta in etiquetas.values()), default=1)
+    tam_nodo, tam_letra = _dimensiones(len(nodos), mayor_capa, alto, lineas)
 
     # Una sola colección de nodos: un color por nodo, en el orden de ``adyacencia``.
     rellenos, bordes, grosores = _estilo_de_nodos(nodos, inicio, objetivo, nodos_ruta)
@@ -434,18 +494,18 @@ def dibujar_grafo(
     )
 
     if grande:
-        ax.set_title(f"{len(nodos)} nodos: se omiten etiquetas, costos y h", fontsize=9)
+        aviso = f"{len(nodos)} nodos: se omiten etiquetas, costos y h"
+        ax.set_title(texto_seguro(aviso), fontsize=9)
     else:
-        heuristica = problema.heuristica
-        mostrar_h = heuristica is not None and (objetivo is None or objetivo == heuristica.objetivo)
-        etiquetas = _etiquetas(problema, nodos, _numeros_de_visita(resultado), mostrar_h)
-        nx.draw_networkx_labels(grafo, layout, labels=etiquetas, font_size=tam_letra, ax=ax)
+        nx.draw_networkx_labels(
+            grafo, layout, font_size=tam_letra, ax=ax,
+            labels={nodo: texto_seguro(etiqueta) for nodo, etiqueta in etiquetas.items()},
+        )
         if denso and (problema.dirigido or problema.ponderado):
-            ax.set_title(
-                f"{grafo.number_of_edges()} aristas: se omiten flechas y costos", fontsize=9
-            )
+            aviso = f"{grafo.number_of_edges()} aristas: se omiten flechas y costos"
+            ax.set_title(texto_seguro(aviso), fontsize=9)
 
-    ax.margins(0.12)
+    ax.margins(MARGEN_EJES)
     agregar_leyenda(fig, _entradas_de_leyenda(grafo, inicio, objetivo, nodos_ruta))
     if problema.ponderado and con_detalle_de_aristas:  # al final: ya no cambia transData
         _dibujar_costos(grafo, layout, ax, tam_letra, tam_nodo)

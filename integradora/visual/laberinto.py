@@ -25,6 +25,7 @@ from integradora.visual.estilo import (
     MAX_CELDAS_NUMEROS,
     agregar_leyenda,
     nueva_figura,
+    texto_seguro,
 )
 
 Celda = tuple[int, int]
@@ -104,7 +105,7 @@ def dibujar_laberinto(
     fig, ax = nueva_figura(ancho, alto)
     if filas == 0 or columnas == 0:
         ax.set_axis_off()
-        ax.set_title("Laberinto vacío", fontsize=10)
+        ax.set_title(texto_seguro("Laberinto vacío"), fontsize=10)
         return fig
 
     inicio = problema.inicio if inicio is None else inicio
@@ -135,13 +136,14 @@ def dibujar_laberinto(
         for (fila, columna), n in orden.items():
             en_ruta = codigos[fila, columna] == _RUTA
             ax.text(
-                columna, fila, str(n), ha="center", va="center", fontsize=letra,
+                columna, fila, texto_seguro(n), ha="center", va="center", fontsize=letra,
                 color="white" if en_ruta else "black",
             )
     else:
         ax.set_axis_off()
         if orden:
-            ax.set_title(f"{filas}×{columnas} celdas: se omiten los números de orden", fontsize=9)
+            aviso = f"{filas}×{columnas} celdas: se omiten los números de orden"
+            ax.set_title(texto_seguro(aviso), fontsize=9)
 
     agregar_leyenda(fig, _entradas_de_leyenda(celda_inicio, celda_objetivo, ruta, orden))
     return fig
