@@ -92,7 +92,8 @@ _COLUMNAS_GREEDY = [
 ]
 
 # Columnas de A* (diseño §6.3): las de BFS con g, h y f del nodo actual tras el nodo actual.
-# Sus dos fronteras son la cola de prioridad como pares ``(f, nodo)`` ordenados.
+# Sus dos fronteras son la cola de prioridad como pares ``(f, nodo)``, en el orden en que saldrían
+# de ella (por f, luego por h y luego por nodo).
 _COLUMNAS_ASTAR = [
     "Iteración",
     "Frontera antes",

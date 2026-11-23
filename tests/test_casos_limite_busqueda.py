@@ -403,13 +403,13 @@ def test_con_el_tope_real_un_espacio_chico_no_lleva_nota(nombre):
 
 # --- un laberinto libre de 100 x 100: ni la memoria ni el tiempo se disparan ---
 
-# Del rincón de arriba a la izquierda al de abajo a la derecha: BFS, DFS, UCS y A* expanden
-# bastante más que el tope (BFS y UCS casi las 10 000 celdas; DFS, unas 5 000). A* las expande
-# todas: con Manhattan toda celda libre vale f = 198 y el desempate es por nombre.
+# Del rincón de arriba a la izquierda al de abajo a la derecha: BFS, DFS y UCS expanden
+# bastante más que el tope (BFS y UCS casi las 10 000 celdas; DFS, unas 5 000). A* va casi directo
+# (199 celdas): a igual f desempata por h.
 LADO_GRANDE = 100
 LIMITE_DE_MEMORIA = 250 * 1024 * 1024  # bytes de pico, medidos con tracemalloc
 LIMITE_DE_TIEMPO_S = 10.0
-CON_TOPE_EN_EL_LABERINTO_LIBRE = ("BFS", "DFS", "UCS", "A*")
+CON_TOPE_EN_EL_LABERINTO_LIBRE = ("BFS", "DFS", "UCS")
 
 
 def _laberinto_libre_grande():

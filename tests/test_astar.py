@@ -543,16 +543,43 @@ def test_pasos_en_crudo_son_floats_y_no_comparten_listas():
 # --- desempate y nombres difíciles ---
 
 
-def test_desempate_por_nombre_del_nodo():
-    # C está antes que B en el grafo, pero a igual f (2) sale primero B.
+def test_desempate_por_nombre_del_nodo_cuando_f_y_h_empatan():
+    # C está antes que B en el grafo, pero con la misma f (2) y la misma h (1) sale primero B.
     esp = espacio_grafo_con_heuristica(
         {"A": ["C", "B"], "B": ["D"], "C": ["D"], "D": []}, "D", {"A": 2, "B": 1, "C": 1, "D": 0}
     )
     res = a_estrella(esp, "A", "D")
-    assert res.orden_expansion == ["A", "B", "C", "D"]
-    # D llegó desde B primero (g = 2); desde C su g sería el mismo, y no mejora: el padre es B.
+    # D (f = 2, h = 0) sale antes que C (f = 2, h = 1) y se encuentra sin expandir C.
+    assert res.orden_expansion == ["A", "B", "D"]
     assert res.ruta == ["A", "B", "D"]
     assert res.generados == 4  # A, C, B y D
+
+
+def test_a_igual_f_sale_primero_el_de_menor_h_y_la_frontera_de_la_tabla_va_en_ese_orden():
+    # S → A (1) → G (3) y S → B (3) → G (1) cuestan 4 los dos. A y B valen f = 4, pero B está más
+    # cerca de la meta (h = 1 contra 3): sale antes aunque "A" va antes por nombre.
+    esp = espacio_grafo_con_heuristica(
+        {"S": {"A": 1, "B": 3}, "A": {"G": 3}, "B": {"G": 1}, "G": {}},
+        "G",
+        {"S": 4, "A": 3, "B": 1, "G": 0},
+    )
+    res = a_estrella(esp, "S", "G")
+    assert res.orden_expansion == ["S", "B", "G"]  # con (f, nodo) habría expandido A y B
+    assert res.ruta == ["S", "B", "G"] and res.costo == 4.0
+    assert res.generados == 4  # S, A, B y G
+    assert [paso.extra["h"] for paso in res.pasos] == [4.0, 1.0, 0.0]
+    # La frontera de la tabla va en el orden en que sale de la cola (f, h, nodo) y muestra
+    # (f, nodo): a igual f no está ordenada por nombre, y la primera es la que se extrae.
+    assert [paso.frontera_despues for paso in res.pasos] == [
+        [(4.0, "B"), (4.0, "A")],
+        [(4.0, "G"), (4.0, "A")],
+        [(4.0, "A")],
+    ]
+    assert [paso.frontera_antes[0][1] for paso in res.pasos] == res.orden_expansion
+    tabla, _ = pasos_a_dataframe(res, esp)
+    assert tabla["Frontera después"].tolist() == [
+        "[(4, B), (4, A)]", "[(4, G), (4, A)]", "[(4, A)]",
+    ]
 
 
 def test_desempate_en_laberinto_por_fila_y_columna():
@@ -665,27 +692,28 @@ def test_con_una_h_no_admisible_la_ruta_es_valida_pero_puede_no_ser_la_optima():
 
 
 def _referencia(adyacencia, valores, inicio, objetivo):
-    """A* escrito sin trucos: lista abierta, el mínimo de ``(f, nodo, g)`` y la cola ordenada de
-    cero en cada paso (sin reutilizar la del paso anterior)."""
+    """A* escrito sin trucos: lista abierta, el mínimo de ``(f, h, nodo, g)`` y la cola ordenada de
+    cero en cada paso con esa misma clave (sin reutilizar la del paso anterior), mostrada como
+    pares ``(f, nodo)``."""
 
     def h(nodo):
         return valores.get(nodo, 0.0 if nodo == objetivo else math.inf)
 
-    abiertas = [(h(inicio), inicio, 0.0)]
+    abiertas = [(h(inicio), h(inicio), inicio, 0.0)]  # (f, h, nodo, g)
     mejor_g = {inicio: 0.0}
     padre = {inicio: None}
     generados, visitados, orden, pasos, ignoradas = 1, [], [], [], []
     encontrada = False
     while abiertas:
         entrada = min(abiertas)
-        f, nodo, g = entrada
+        f, h_nodo, nodo, g = entrada
         if g > mejor_g[nodo]:
             abiertas.remove(entrada)
             ignoradas.append(
                 f"Entrada ignorada: {nodo} con f {formatear_numero(f)} (g {formatear_numero(g)})"
             )
             continue
-        antes = sorted((f2, n2) for f2, n2, _g in abiertas)
+        antes = [(f2, n2) for f2, _h2, n2, _g in sorted(abiertas)]
         abiertas.remove(entrada)
         orden.append(nodo)
         if nodo not in visitados:
@@ -696,7 +724,7 @@ def _referencia(adyacencia, valores, inicio, objetivo):
             if vecino not in mejor_g or g + costo < mejor_g[vecino]:
                 mejor_g[vecino] = g + costo
                 padre[vecino] = nodo
-                abiertas.append((g + costo + h(vecino), vecino, g + costo))
+                abiertas.append((g + costo + h(vecino), h(vecino), vecino, g + costo))
                 agregados.append(vecino)
         generados += len(agregados)
         pasos.append(
@@ -706,9 +734,9 @@ def _referencia(adyacencia, valores, inicio, objetivo):
                 frontera_antes=antes,
                 vecinos=[v for v, _c in vecinos],
                 agregados=agregados,
-                frontera_despues=sorted((f2, n2) for f2, n2, _g in abiertas),
+                frontera_despues=[(f2, n2) for f2, _h2, n2, _g in sorted(abiertas)],
                 visitados=list(visitados),
-                extra={"g": g, "h": h(nodo), "f": f},
+                extra={"g": g, "h": h_nodo, "f": f},
             )
         )
         if nodo == objetivo:
@@ -866,19 +894,34 @@ def test_con_tope_no_se_arma_ningun_paso_ni_copia_de_mas(monkeypatch):
     assert res.pasos == [] and construidos == [] and ordenados == []
 
 
-def test_laberinto_libre_de_100_por_100_expande_todo_por_filas_con_ruta_optima():
-    # En un laberinto libre toda celda vale f = 198 (g + Manhattan) y el desempate es por
-    # nombre: A* expande las 10 000 celdas por filas. La ruta sigue siendo la de menor costo.
+def _recorrido_directo(lado: int) -> list[tuple[int, int]]:
+    """Por la fila 0 hasta la última columna y por ella hacia abajo: ``2 * lado - 1`` celdas."""
+    return [(0, c) for c in range(lado)] + [(f, lado - 1) for f in range(1, lado)]
+
+
+def test_laberinto_libre_de_20_por_20_expande_muchas_menos_celdas_que_ucs():
+    # En un laberinto libre toda celda vale f = 38 (g + Manhattan): a igual f gana la de menor h,
+    # la más cercana a la meta, y A* ya no recorre el laberinto entero como UCS.
+    esp = espacio_laberinto([[0] * 20 for _ in range(20)])
+    res = a_estrella(esp, (0, 0), (19, 19))
+    assert res.encontrada is True and res.costo == 38.0
+    assert res.expansiones == 39 and res.orden_expansion == _recorrido_directo(20)
+    assert res.expansiones < ucs(esp, (0, 0), (19, 19)).expansiones
+
+
+def test_laberinto_libre_de_100_por_100_va_directo_a_la_meta_con_ruta_optima():
     # El tiempo y la memoria de este caso se miden en test_casos_limite_busqueda.py.
     lado = 100
     esp = espacio_laberinto([[0] * lado for _ in range(lado)])
     res = a_estrella(esp, (0, 0), (lado - 1, lado - 1))
     assert res.encontrada is True
     assert len(res.ruta) == 2 * lado - 1 == 199 and res.costo == 198.0
-    assert res.expansiones == res.generados == lado * lado
-    assert res.orden_expansion == [(f, c) for f in range(lado) for c in range(lado)]
-    assert len(res.pasos) == MAX_PASOS_REGISTRADOS
-    assert res.notas == [nota_del_tope(MAX_PASOS_REGISTRADOS, lado * lado)]
+    assert res.expansiones == 199 and res.orden_expansion == _recorrido_directo(lado)
+    # Cada expansión mete a sus vecinos nuevos: dos por celda (abajo y derecha, o abajo e
+    # izquierda en la última columna), una en los bordes y ninguna en la meta.
+    assert res.generados == 395
+    assert len(res.pasos) == 199 <= MAX_PASOS_REGISTRADOS
+    assert res.notas == []  # ni tope de pasos ni entradas obsoletas
 
 
 # --- costos negativos: la interfaz excluye A*, pero llamado directo termina ---

@@ -3,13 +3,24 @@
 No está en los notebooks de clase; es UCS con una heurística y sigue las mismas
 convenciones (diseño §6.2) para que las tablas se lean igual:
 
-- cola de prioridad con ``heapq`` de entradas ``(f, nodo)`` con ``f = g + h``: sale la de
-  menor f y, a igual f, la del menor nodo (alfabético en un grafo, por ``(fila, columna)``
-  en un laberinto) y, a igual nodo, la de menor g (importa solo si h es infinita, porque
-  entonces todas las entradas del nodo tienen la misma f). Nunca se compara un estado con
-  un número. Por dentro cada entrada es ``((f, nodo), g)``: ordena igual que la tripleta, y
-  el par ``(f, nodo)`` es el mismo objeto que se copia a las fronteras de la tabla, así que
-  cada copia de la cola guarda referencias y no pares nuevos;
+- cola de prioridad con ``heapq`` ordenada por ``(f, h, nodo, g)`` con ``f = g + h``: sale
+  la entrada de menor f; a igual f, la de menor h (la más cercana a la meta); a igual h, la
+  del menor nodo (alfabético en un grafo, por ``(fila, columna)`` en un laberinto) y, a
+  igual nodo, la de menor g (importa solo si h es infinita, porque entonces todas las
+  entradas del nodo tienen la misma f). Nunca se compara un estado con un número;
+- el desempate por h va antes que el de nombre porque, si no, A* no ayuda en un laberinto
+  abierto: ahí toda celda vale la misma f (g + Manhattan es la distancia total) y, ordenadas
+  por nombre, A* las expandería todas por filas igual que UCS (400 de 400 celdas en un
+  laberinto libre de 20 x 20). Con h sale primero la más cercana a la meta y A* sigue un
+  camino directo (39 celdas). Las demás convenciones (el nombre desempata cuando f y h
+  empatan) no cambian;
+- por dentro cada entrada es ``(f, h, nodo, g, (f, nodo))``: el heap ordena por los cuatro
+  primeros (el par del final nunca decide, porque dos entradas del mismo nodo tienen g
+  distinto) y ese par es el mismo objeto que se copia a las fronteras de la tabla, así que
+  cada copia de la cola guarda referencias y no pares nuevos. Las fronteras de la tabla son
+  las entradas ordenadas con esa misma clave, mostradas como pares ``(f, nodo)``: van en el
+  orden en que saldrían de la cola, así que la primera es siempre la que se extrae, pero a
+  igual f no están ordenadas por nombre (la de menor h va antes);
 - ``mejor_g`` guarda el menor g conocido de cada nodo y ``padre`` el nodo desde el que se
   llegó con ese g. Un vecino se agrega a la cola cuando es nuevo o cuando se le encuentra
   un g estrictamente menor, aunque ya se haya expandido: esa es la reapertura. El nodo
@@ -88,7 +99,8 @@ def a_estrella(
 
     Cada ``Paso`` guarda en ``extra`` el ``g`` (el costo acumulado del nodo actual), su
     ``h`` y su ``f``. Su ``frontera_antes`` y su ``frontera_despues`` son la cola como lista
-    ordenada de pares ``(f, nodo)``, con las entradas obsoletas que aún no se hayan extraído;
+    de pares ``(f, nodo)`` en el orden en que saldrían de ella (por f, luego h, luego nodo),
+    con las entradas obsoletas que aún no se hayan extraído;
     ``vecinos`` son todos los vecinos del nodo actual, ``agregados`` los que entraron a la
     cola (nuevos o con un g menor, aunque ya estuvieran expandidos) y ``visitados`` los nodos
     ya expandidos, cada uno una vez.
@@ -120,9 +132,12 @@ def a_estrella(
     # h de cada nodo que se evalúa, y las notas de los que no la declaran.
     calcular_h = HeuristicaConsultada(espacio, objetivo)
 
-    # Cola de prioridad: ((f, nodo), g). El inicio entra con g = 0.
-    par_inicio = (0.0 + calcular_h(inicio), inicio)
-    frontera: list[tuple[tuple[float, Estado], float]] = [(par_inicio, 0.0)]
+    # Cola de prioridad: (f, h, nodo, g, (f, nodo)). El inicio entra con g = 0.
+    h_inicio = calcular_h(inicio)
+    par_inicio = (0.0 + h_inicio, inicio)
+    frontera: list[tuple[float, float, Estado, float, tuple[float, Estado]]] = [
+        (par_inicio[0], h_inicio, inicio, 0.0, par_inicio)
+    ]
 
     # Mejor g conocido para cada nodo
     mejor_g: dict[Estado, float] = {inicio: 0.0}
@@ -153,9 +168,9 @@ def a_estrella(
         # Solo se arma el paso (y sus copias de la cola y de los visitados) si cabe en el tope.
         registrando = registro.activo
 
-        # Extraer la entrada con MENOR f
-        par_actual, g_actual = heapq.heappop(frontera)
-        f_actual, actual = par_actual
+        # Extraer la entrada con MENOR f (a igual f, la de menor h)
+        entrada = heapq.heappop(frontera)
+        f_actual, h_actual, actual, g_actual, _par = entrada
 
         # Ignorar entradas antiguas que ya no representen el mejor g conocido: no es una
         # iteración. La cola cambió sin que haya un paso, así que su copia ordenada ya no sirve.
@@ -173,7 +188,7 @@ def a_estrella(
         elif ordenada is not None:
             frontera_antes = list(ordenada)
         else:
-            frontera_antes = sorted([par_actual, *(par for par, _g in frontera)])
+            frontera_antes = [e[-1] for e in sorted([entrada, *frontera])]
 
         # Como en UCS, al llegar al objetivo se sale sin expandirlo.
         vecinos_con_costo = [] if actual == objetivo else espacio.vecinos(actual)
@@ -206,12 +221,16 @@ def a_estrella(
             if vecino not in mejor_g or nuevo_g < mejor_g[vecino]:
                 mejor_g[vecino] = nuevo_g
                 padre[vecino] = actual
-                heapq.heappush(frontera, ((nuevo_g + calcular_h(vecino), vecino), nuevo_g))
+                h_vecino = calcular_h(vecino)
+                f_vecino = nuevo_g + h_vecino
+                heapq.heappush(
+                    frontera, (f_vecino, h_vecino, vecino, nuevo_g, (f_vecino, vecino))
+                )
                 agregados.append(vecino)
         generados += len(agregados)
 
         if registrando:
-            ordenada = sorted(par for par, _g in frontera)
+            ordenada = [e[-1] for e in sorted(frontera)]
             registro.agregar(
                 Paso(
                     iteracion=iteracion,
@@ -221,7 +240,7 @@ def a_estrella(
                     agregados=agregados,
                     frontera_despues=ordenada,
                     visitados=list(visitados),
-                    extra={"g": g_actual, "h": calcular_h(actual), "f": f_actual},
+                    extra={"g": g_actual, "h": h_actual, "f": f_actual},
                 )
             )
         else:
