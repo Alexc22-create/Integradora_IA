@@ -29,14 +29,16 @@ para que las tablas se lean igual:
 
 Un nodo sin h declarada (un grafo puede declararla solo para algunos nodos) se trata como
 h = ∞: sale de la cola después de todos los que sí la tienen. Una sola nota lo dice, con
-los primeros nombres afectados.
+los primeros nombres afectados. El objetivo es la excepción: su h es 0 por definición, así
+que sin h declarada vale 0 (con ∞ saldría el último) y lo dice su propia nota. Esa regla y
+sus notas son las de ``HeuristicaConsultada``, la misma que usa A*.
 """
 import heapq
-import math
 
 from integradora.busqueda.espacio import EspacioBusqueda, Estado
 from integradora.busqueda.resultado import (
     PREFIJO_ENTRADA_IGNORADA,
+    HeuristicaConsultada,
     Paso,
     RegistroDePasos,
     ResultadoBusqueda,
@@ -47,10 +49,6 @@ from integradora.busqueda.resultado import (
 )
 
 NOMBRE = "Greedy"
-PREFIJO_SIN_H = "Sin h declarada (se trata como infinita): "
-
-# Cuántos nombres de nodos sin h se escriben en su nota; el resto se cuenta ("y N más").
-MAX_NOMBRES_SIN_H = 5
 
 
 def greedy(
@@ -71,7 +69,7 @@ def greedy(
     algoritmo sin el costo de armar la tabla). Con ``registrar=True`` se guardan los
     primeros ``MAX_PASOS_REGISTRADOS``: pasado ese tope el algoritmo sigue corriendo
     completo (ruta, costo, conteos y notas no cambian) pero ya no arma más pasos, y una
-    nota lo avisa (después de la de h ausente y antes de las de entradas ignoradas).
+    nota lo avisa (después de las de h ausente y antes de las de entradas ignoradas).
 
     Un ``inicio`` u ``objetivo`` que no sea un estado del espacio (o que sea una pared) no
     lanza una excepción: la búsqueda no se encuentra y las ``notas`` dicen cuál es el
@@ -87,19 +85,8 @@ def greedy(
             "y este problema no la tiene."
         )
 
-    # h de cada nodo que se ha evaluado (un nodo sin h declarada vale infinito) y los
-    # nodos sin h, en el orden en que se evaluaron por primera vez.
-    h_de: dict[Estado, float] = {}
-    sin_h: list[Estado] = []
-
-    def calcular_h(nodo: Estado) -> float:
-        if nodo not in h_de:
-            valor = espacio.heuristica(nodo, objetivo)
-            if valor is None:
-                sin_h.append(nodo)
-                valor = math.inf
-            h_de[nodo] = valor
-        return h_de[nodo]
+    # h de cada nodo que se evalúa, y las notas de los que no la declaran.
+    calcular_h = HeuristicaConsultada(espacio, objetivo)
 
     # Cola de prioridad: ((h, nodo), padre). El inicio no tiene padre.
     frontera: list[tuple[tuple[float, Estado], Estado | None]] = [
@@ -176,14 +163,9 @@ def greedy(
             break
         iteracion += 1
 
-    # La nota de h ausente va antes de las de entradas ignoradas (y de la del tope de pasos,
+    # Las notas de h ausente van antes de las de entradas ignoradas (y de la del tope de pasos,
     # que ``resultado_final`` coloca delante de la primera entrada ignorada).
-    notas = []
-    if sin_h:
-        nombres = ", ".join(espacio.nombre(nodo) for nodo in sin_h[:MAX_NOMBRES_SIN_H])
-        resto = len(sin_h) - MAX_NOMBRES_SIN_H
-        notas.append(PREFIJO_SIN_H + nombres + (f" y {resto} más" if resto > 0 else ""))
-    notas.extend(ignoradas)
+    notas = calcular_h.notas() + ignoradas
 
     return resultado_final(
         NOMBRE,

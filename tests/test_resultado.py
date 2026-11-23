@@ -10,6 +10,7 @@ from integradora.busqueda.resultado import (
     NOTA_SIN_RUTA,
     PREFIJO_ENTRADA_IGNORADA,
     PREFIJO_TOPE_DE_PASOS,
+    HeuristicaConsultada,
     Paso,
     RegistroDePasos,
     ResultadoBusqueda,
@@ -23,6 +24,12 @@ from integradora.busqueda.resultado import (
     resultado_final,
 )
 from integradora.datos.cargador import cargar_ejemplo
+from tests.utiles import (
+    PREFIJO_SIN_H,
+    espacio_grafo_con_heuristica,
+    espacio_laberinto,
+    nota_objetivo_sin_h,
+)
 
 COLUMNAS_BFS = [
     "Iteración",
@@ -481,6 +488,78 @@ def test_valores_por_defecto_de_los_dataclasses():
     assert res.notas == []
     res.notas.append("nota")
     assert _resultado([]).notas == []
+
+
+# --- h de Greedy y A*: nodos sin h declarada ---
+
+
+def test_la_heuristica_consultada_da_la_h_declarada_y_pregunta_una_vez_por_nodo():
+    esp = espacio_grafo_con_heuristica({"A": ["Z"], "Z": []}, "Z", {"A": 3, "Z": 0})
+    preguntas = []
+    original = esp.heuristica
+    esp.heuristica = lambda estado, objetivo: preguntas.append(estado) or original(estado, objetivo)
+    h = HeuristicaConsultada(esp, "Z")
+    assert [h("A"), h("Z"), h("A"), h("A")] == [3.0, 0.0, 3.0, 3.0]
+    assert preguntas == ["A", "Z"]
+    assert all(isinstance(valor, float) for valor in (h("A"), h("Z")))
+    assert h.notas() == []
+
+
+def test_un_nodo_sin_h_vale_infinito_y_su_nota_lista_los_nombres_en_orden_de_consulta():
+    esp = espacio_grafo_con_heuristica({"A": [], "Q": [], "B": [], "Z": []}, "Z", {"Z": 0})
+    h = HeuristicaConsultada(esp, "Z")
+    assert [h("A"), h("Q"), h("B"), h("Q")] == [math.inf] * 4
+    assert h.notas() == [PREFIJO_SIN_H + "A, Q, B"]  # cada nombre una vez
+
+
+def test_la_nota_de_nodos_sin_h_esta_acotada_a_cinco_nombres():
+    nodos = [f"N{i}" for i in range(8)]
+    esp = espacio_grafo_con_heuristica({n: [] for n in nodos}, "N7", {"N7": 0})
+    h = HeuristicaConsultada(esp, "N7")
+    for nodo in nodos[:6]:
+        h(nodo)
+    assert h.notas() == [PREFIJO_SIN_H + "N0, N1, N2, N3, N4 y 1 más"]
+    h(nodos[6])
+    assert h.notas() == [PREFIJO_SIN_H + "N0, N1, N2, N3, N4 y 2 más"]
+
+
+def test_el_objetivo_sin_h_vale_cero_con_su_propia_nota_y_no_cuenta_entre_los_sin_h():
+    esp = espacio_grafo_con_heuristica({"A": [], "Q": [], "Z": []}, "Z", {})
+    h = HeuristicaConsultada(esp, "Z")
+    assert [h("A"), h("Z"), h("Q"), h("Z")] == [math.inf, 0.0, math.inf, 0.0]
+    assert isinstance(h("Z"), float)
+    # La del objetivo va primero y una sola vez; el objetivo no entra en la lista de nodos sin h.
+    assert h.notas() == [nota_objetivo_sin_h("Z"), PREFIJO_SIN_H + "A, Q"]
+    # Pedir las notas no cambia nada: se pueden pedir más de una vez.
+    assert h.notas() == h.notas()
+
+
+def test_el_objetivo_sin_h_sin_otros_nodos_sin_h_solo_lleva_su_nota():
+    esp = espacio_grafo_con_heuristica({"A": ["Z"], "Z": []}, "Z", {"A": 3})
+    h = HeuristicaConsultada(esp, "Z")
+    assert (h("A"), h("Z")) == (3.0, 0.0)
+    assert h.notas() == [nota_objetivo_sin_h("Z")]
+
+
+def test_el_objetivo_con_h_declarada_conserva_su_valor_y_no_lleva_nota():
+    esp = espacio_grafo_con_heuristica({"A": [], "Z": []}, "Z", {"A": 1, "Z": 4})
+    h = HeuristicaConsultada(esp, "Z")
+    assert (h("A"), h("Z")) == (1.0, 4.0)  # un 4 declarado es un dato del usuario: no se toca
+    assert h.notas() == []
+
+
+def test_un_objetivo_que_nunca_se_consulta_no_deja_nota_aunque_no_tenga_h():
+    esp = espacio_grafo_con_heuristica({"A": [], "Z": []}, "Z", {"A": 1})
+    h = HeuristicaConsultada(esp, "Z")
+    h("A")
+    assert h.notas() == []
+
+
+def test_en_un_laberinto_la_h_es_manhattan_y_nunca_hay_notas():
+    esp = espacio_laberinto([[0, 0], [0, 0]])
+    h = HeuristicaConsultada(esp, (1, 1))
+    assert (h((0, 0)), h((1, 1))) == (2.0, 0.0)
+    assert h.notas() == []
 
 
 # --- helpers compartidos por los algoritmos ---

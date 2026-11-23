@@ -6,6 +6,14 @@ from integradora.busqueda.espacio import EspacioBusqueda, crear_espacio
 from integradora.datos.cargador import cargar_ejemplo
 from integradora.datos.modelos import Heuristica, ProblemaGrafo, ProblemaLaberinto
 
+# Texto de las notas de Greedy y A* sobre la h de los nodos que no la declaran.
+PREFIJO_SIN_H = "Sin h declarada (se trata como infinita): "
+
+
+def nota_objetivo_sin_h(objetivo: str) -> str:
+    """La nota de un objetivo sin h declarada: su h se toma como 0, no como infinita."""
+    return f"El objetivo {objetivo} no tiene h declarada: se toma h = 0"
+
 
 def espacio_de_ejemplo(ejemplo: str) -> EspacioBusqueda:
     """Espacio de búsqueda del archivo ``ejemplos/<ejemplo>``."""

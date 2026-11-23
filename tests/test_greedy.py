@@ -31,11 +31,13 @@ from integradora.busqueda.resultado import (
 )
 from integradora.datos.cargador import cargar_ejemplo
 from tests.utiles import (
+    PREFIJO_SIN_H,
     con_limite,
     espacio_de_ejemplo,
     espacio_grafo,
     espacio_grafo_con_heuristica,
     espacio_laberinto,
+    nota_objetivo_sin_h,
 )
 
 # ``integradora.busqueda.greedy`` es la función (el paquete la importa con ese nombre): el
@@ -52,7 +54,7 @@ COLUMNAS_GREEDY = [
     "Frontera después",
     "Visitados",
 ]
-PREFIJO_SIN_H = "Sin h declarada (se trata como infinita): "
+NOTA_OBJETIVO_SIN_H = nota_objetivo_sin_h("Z")
 
 # Un nodo (D) que entra dos veces a la frontera antes de expandirse, y un objetivo (Z) al
 # que no se llega: la entrada repetida de D se extrae y se ignora.
@@ -387,15 +389,28 @@ def test_el_inicio_sin_h_encabeza_la_nota_y_se_expande_primero():
     assert res.pasos[0].extra["h"] == math.inf
 
 
-def test_el_objetivo_sin_h_se_extrae_al_final_pero_se_encuentra():
-    # Sin h, el objetivo vale ∞ y espera detrás de todo lo que sí tiene h.
+def test_el_objetivo_sin_h_vale_cero_y_sale_primero_con_su_nota():
+    # h(objetivo, objetivo) = 0 por definición: sin h declarada el objetivo no vale ∞ (saldría
+    # el último), vale 0 y se extrae en cuanto entra a la frontera. Antes valía ∞.
     esp = espacio_grafo_con_heuristica(
         {"A": ["B", "Z"], "B": ["C"], "C": [], "Z": []}, "Z", {"A": 3, "B": 1, "C": 2}
     )
     res = greedy(esp, "A", "Z")
     assert res.encontrada is True
-    assert res.orden_expansion == ["A", "B", "C", "Z"]
-    assert res.notas == [PREFIJO_SIN_H + "Z"]
+    assert res.ruta == ["A", "Z"] and res.costo == 1.0
+    assert res.orden_expansion == ["A", "Z"]
+    assert res.generados == 3  # A, B y Z
+    assert res.notas == [NOTA_OBJETIVO_SIN_H]
+    assert res.pasos[-1].extra["h"] == 0.0 and res.pasos[-1].frontera_antes == [(0.0, "Z"), (1.0, "B")]
+
+
+def test_el_objetivo_sin_h_no_cuenta_entre_los_nodos_sin_h_y_su_nota_va_primero():
+    # A (el inicio) y Q no declaran h: ∞. El objetivo Z tampoco, pero vale 0 y tiene su nota.
+    esp = espacio_grafo_con_heuristica({"A": ["Q", "Z"], "Q": [], "Z": []}, "Z", {})
+    res = greedy(esp, "A", "Z")
+    assert res.ruta == ["A", "Z"]
+    assert res.orden_expansion == ["A", "Z"]
+    assert res.notas == [NOTA_OBJETIVO_SIN_H, PREFIJO_SIN_H + "A, Q"]
 
 
 # --- orden final de las notas ---
@@ -421,6 +436,32 @@ def test_orden_de_las_notas_sin_h_tope_ignoradas_y_sin_ruta(monkeypatch):
         NOTA_SIN_RUTA,
     ]
     assert res.notas[1].startswith(PREFIJO_TOPE_DE_PASOS)
+
+
+def test_orden_de_las_notas_con_el_objetivo_sin_h_al_principio(monkeypatch):
+    # A → B, C, Q · B → D · C → D · D → E → Z. Z (el objetivo) y Q no declaran h. Q queda en la
+    # frontera con ∞; la entrada repetida de D (desde C) se ignora antes de llegar a Z.
+    esp = espacio_grafo_con_heuristica(
+        {"A": ["B", "C", "Q"], "B": ["D"], "C": ["D"], "D": ["E"], "E": ["Z"], "Q": [], "Z": []},
+        "Z",
+        {"A": 9, "B": 2, "C": 3, "D": 5, "E": 6},
+    )
+    completo = greedy(esp, "A", "Z")
+    assert completo.orden_expansion == ["A", "B", "C", "D", "E", "Z"]
+    assert completo.notas == [
+        NOTA_OBJETIVO_SIN_H,
+        PREFIJO_SIN_H + "Q",
+        "Entrada ignorada: D con h 5 (desde C)",
+    ]
+
+    _con_tope(monkeypatch, 2)
+    res = greedy(esp, "A", "Z")
+    assert res.notas == [
+        NOTA_OBJETIVO_SIN_H,
+        PREFIJO_SIN_H + "Q",
+        _nota_del_tope(2, 6),
+        "Entrada ignorada: D con h 5 (desde C)",
+    ]
 
 
 def test_con_tope_y_sin_entradas_ignoradas_la_nota_del_tope_va_despues_de_la_de_h(monkeypatch):

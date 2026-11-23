@@ -8,8 +8,9 @@ También viven aquí las piezas que comparten todos los algoritmos y que no
 dependen de cómo recorre cada uno la frontera: el costo de una ruta, la
 validación de inicio y objetivo, el resultado de una búsqueda que no llega a
 empezar, la reconstrucción de la ruta a partir de los padres, el registro acotado
-de los pasos (``RegistroDePasos``) y el cierre del resultado de una búsqueda que
-sí corrió (``resultado_final``).
+de los pasos (``RegistroDePasos``), el cierre del resultado de una búsqueda que
+sí corrió (``resultado_final``) y la h(n) de Greedy y A* con las notas de los nodos
+que no la declaran (``HeuristicaConsultada``).
 """
 import math
 from dataclasses import dataclass, field
@@ -207,7 +208,7 @@ def reconstruir_ruta(padre: dict[Estado, Estado | None], objetivo: Estado) -> li
 # completo (la ruta, el costo y los conteos no cambian), pero ya no arma más pasos.
 MAX_PASOS_REGISTRADOS = 2000
 
-# Las notas de UCS y de Greedy por una entrada que se ignora empiezan así. La interfaz las
+# Las notas de UCS, Greedy y A* por una entrada que se ignora empiezan así. La interfaz las
 # agrupa y las acota porque su número crece con la entrada (``mostrar_notas`` en ``app.py``).
 PREFIJO_ENTRADA_IGNORADA = "Entrada ignorada"
 
@@ -318,7 +319,7 @@ def formatear_numero(valor: float) -> str:
     """Número como se muestra en tablas y notas: ``9.0`` -> ``9``, ``2.5`` -> ``2.5``.
 
     Los infinitos se escriben ``∞`` y ``-∞`` (la h de un nodo sin heurística declarada
-    es infinita en Greedy). Es el único lugar que decide cómo se escribe un número
+    es infinita en Greedy y en A*). Es el único lugar que decide cómo se escribe un número
     dentro de un texto.
     """
     if valor == math.inf:
@@ -326,6 +327,67 @@ def formatear_numero(valor: float) -> str:
     if valor == -math.inf:
         return "-∞"
     return f"{valor:g}"
+
+
+# La nota de los nodos sin h declarada empieza así; a continuación van sus nombres.
+PREFIJO_SIN_H = "Sin h declarada (se trata como infinita): "
+
+# Cuántos nombres de nodos sin h se escriben en su nota; el resto se cuenta ("y N más").
+MAX_NOMBRES_SIN_H = 5
+
+
+class HeuristicaConsultada:
+    """h(n) hacia ``objetivo`` tal como la usan Greedy y A*, con las notas de sus huecos.
+
+    Se llama con un nodo y devuelve su h como ``float``. Cada nodo se le pregunta al
+    ``espacio`` una sola vez. Un grafo puede declarar h solo para algunos nodos: el que
+    no la tiene (``espacio.heuristica`` devuelve ``None``) vale infinito, así que sale de
+    la frontera después de todos los que sí la tienen. La excepción es el propio
+    ``objetivo``: h(objetivo, objetivo) = 0 por definición, y con infinito saldría el
+    último y la tabla no tendría sentido; sin h declarada vale 0. Un valor que el
+    archivo sí declara se respeta tal cual.
+
+    ``notas()`` da, de lo que se ha consultado hasta ahora y en este orden: la nota del
+    objetivo sin h (si hubo) y una sola nota de los nodos sin h con sus primeros
+    ``MAX_NOMBRES_SIN_H`` nombres, en el orden en que se consultaron. Un nodo que la
+    búsqueda no llega a consultar no aparece en ninguna.
+    """
+
+    def __init__(self, espacio: EspacioBusqueda, objetivo: Estado) -> None:
+        self._espacio = espacio
+        self._objetivo = objetivo
+        self._valores: dict[Estado, float] = {}
+        self._sin_h: list[Estado] = []
+        self._objetivo_sin_h = False
+
+    def __call__(self, nodo: Estado) -> float:
+        valor = self._valores.get(nodo)
+        if valor is None:
+            declarada = self._espacio.heuristica(nodo, self._objetivo)
+            if declarada is not None:
+                valor = float(declarada)
+            elif nodo == self._objetivo:
+                valor = 0.0
+                self._objetivo_sin_h = True
+            else:
+                valor = math.inf
+                self._sin_h.append(nodo)
+            self._valores[nodo] = valor
+        return valor
+
+    def notas(self) -> list[str]:
+        """La nota del objetivo sin h y la de los nodos sin h, las que haya, en ese orden."""
+        notas = []
+        if self._objetivo_sin_h:
+            notas.append(
+                f"El objetivo {self._espacio.nombre(self._objetivo)} no tiene h declarada: "
+                "se toma h = 0"
+            )
+        if self._sin_h:
+            nombres = ", ".join(self._espacio.nombre(n) for n in self._sin_h[:MAX_NOMBRES_SIN_H])
+            resto = len(self._sin_h) - MAX_NOMBRES_SIN_H
+            notas.append(PREFIJO_SIN_H + nombres + (f" y {resto} más" if resto > 0 else ""))
+        return notas
 
 
 def _es_celda(valor: object) -> bool:
