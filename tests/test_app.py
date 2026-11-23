@@ -34,6 +34,7 @@ from integradora.datos.modelos import (
     ProblemaOptimizacion,
     ResultadoCarga,
 )
+from tests.utiles import EJEMPLOS_DE_BUSQUEDA, extremos_validos
 
 RUTA_APP = Path(__file__).resolve().parents[1] / "app.py"
 NINGUNO = "(ninguno)"
@@ -1128,16 +1129,6 @@ def test_una_pared_con_nombre_de_archivo_hostil_no_rompe():
 # ---------------------------------------------------------------------------
 
 EJEMPLOS = listar_ejemplos()
-EJEMPLOS_DE_BUSQUEDA = [
-    nombre for nombre in EJEMPLOS
-    if isinstance(cargar_ejemplo(nombre).problema, (ProblemaGrafo, ProblemaLaberinto))
-]
-
-
-def extremos_validos(problema):
-    """Inicio y objetivo válidos: los del archivo o, si faltan, los primeros y últimos estados."""
-    estados = crear_espacio(problema).estados()
-    return problema.inicio or estados[0], problema.objetivo or estados[-1]
 
 
 def algoritmos_ofrecidos(problema, objetivo) -> list[str]:

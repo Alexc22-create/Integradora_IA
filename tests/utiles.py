@@ -4,8 +4,9 @@ import signal
 from contextlib import contextmanager
 from typing import Literal
 
-from integradora.busqueda.espacio import EspacioBusqueda, crear_espacio
-from integradora.datos.cargador import cargar_ejemplo
+from integradora.busqueda.espacio import EspacioBusqueda, Estado, crear_espacio
+from integradora.busqueda.resultado import ResultadoBusqueda
+from integradora.datos.cargador import cargar_ejemplo, listar_ejemplos
 from integradora.datos.modelos import Heuristica, Problema, ProblemaGrafo, ProblemaLaberinto
 
 # Texto de las notas de Greedy y A* sobre la h de los nodos que no la declaran.
@@ -42,6 +43,49 @@ def objetivos_validos(problema: Problema) -> list:
 def espacio_de_ejemplo(ejemplo: str) -> EspacioBusqueda:
     """Espacio de búsqueda del archivo ``ejemplos/<ejemplo>``."""
     return crear_espacio(cargar_ejemplo(ejemplo).problema)
+
+
+# Los archivos de ``ejemplos/`` que son un grafo, un árbol o un laberinto (no la optimización).
+EJEMPLOS_DE_BUSQUEDA = [
+    nombre
+    for nombre in listar_ejemplos()
+    if isinstance(cargar_ejemplo(nombre).problema, (ProblemaGrafo, ProblemaLaberinto))
+]
+
+
+def extremos_validos(problema: ProblemaGrafo | ProblemaLaberinto) -> tuple[Estado, Estado]:
+    """Inicio y objetivo válidos: los del archivo o, si faltan, los primeros y últimos estados."""
+    estados = crear_espacio(problema).estados()
+    return problema.inicio or estados[0], problema.objetivo or estados[-1]
+
+
+def resultado_busqueda(
+    algoritmo: str,
+    ruta: list[Estado] | None = None,
+    costo: float | None = None,
+    *,
+    expansiones: int = 1,
+    generados: int = 1,
+    tiempo_s: float | None = None,
+    notas: list[str] | None = None,
+) -> ResultadoBusqueda:
+    """``ResultadoBusqueda`` escrito a mano; sin ``ruta`` es una búsqueda que no encontró nada.
+
+    Sirve para probar la tabla y la explicación con números controlados, sin correr
+    ningún algoritmo. No rellena ``pasos`` ni ``orden_expansion``.
+    """
+    return ResultadoBusqueda(
+        algoritmo=algoritmo,
+        encontrada=ruta is not None,
+        ruta=ruta,
+        costo=costo,
+        orden_expansion=[],
+        pasos=[],
+        expansiones=expansiones,
+        generados=generados,
+        tiempo_s=tiempo_s,
+        notas=list(notas or []),
+    )
 
 
 def espacio_grafo(adyacencia: dict[str, list[str]]) -> EspacioBusqueda:
