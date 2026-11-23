@@ -7,14 +7,18 @@ import pytest
 from integradora.datos.cargador import cargar_ejemplo, cargar_texto
 from integradora.datos.modelos import (
     Incidencia,
+    ParametrosGA,
     ProblemaGrafo,
     ProblemaLaberinto,
     ProblemaOptimizacion,
+    Variable,
 )
 from integradora.datos.validador import (
     MAX_ARISTAS,
     MAX_BYTES,
+    MAX_EVALUACIONES,
     MAX_NODOS,
+    MAX_RESTRICCIONES,
     MAX_VARIABLES,
     _nombres_de_nodos,
     _vecinos_duplicados,
@@ -54,6 +58,8 @@ def test_constantes():
     assert MAX_NODOS == 2000
     assert MAX_ARISTAS == 20_000
     assert MAX_VARIABLES == 10
+    assert MAX_RESTRICCIONES == 100
+    assert MAX_EVALUACIONES == 1_000_000
 
 
 # ---------------------------------------------------------------------------
@@ -369,11 +375,8 @@ def test_validar_problema_directo_quita_bucles():
     assert validar_problema(problema) == []  # ya no quedan bucles
 
 
-def test_validar_problema_ignora_laberintos_y_optimizacion():
+def test_validar_problema_ignora_laberintos():
     assert validar_problema(ProblemaLaberinto([[0, 0]])) == []
-    optimizacion = cargar_ejemplo("optimizacion_funcion.json").problema
-    assert isinstance(optimizacion, ProblemaOptimizacion)
-    assert validar_problema(optimizacion) == []
 
 
 def test_un_error_de_validar_problema_descarta_el_problema(monkeypatch):
@@ -470,6 +473,230 @@ def test_validar_seleccion_valores_raros_en_el_grafo(valor):
 def test_validar_seleccion_optimizacion_no_tiene_seleccion():
     optimizacion = cargar_ejemplo("optimizacion_funcion.json").problema
     assert validar_seleccion(optimizacion, None, None) == []
+
+
+# ---------------------------------------------------------------------------
+# Optimización: expresiones, variables y parámetros del genético
+# ---------------------------------------------------------------------------
+
+def _optimizacion_json(**cambios):
+    """JSON de una optimización válida (2 variables, 1 restricción) con ``cambios``."""
+    datos = {
+        "funcion_objetivo": "-(x - 3)**2 - (y + 1)**2 + 10",
+        "objetivo": "max",
+        "variables": {"x": [-10, 10], "y": [-10, 10]},
+        "restricciones": ["x + y <= 4"],
+        "parametros": {"poblacion": 60, "generaciones": 120, "elitismo": 2},
+    }
+    datos.update(cambios)
+    return json.dumps(datos)
+
+
+def _parametros(**valores):
+    return {"parametros": valores}
+
+
+def _solo_un_error(texto, ubicacion, palabra):
+    """Carga ``texto``, exige un único error en ``ubicacion`` y devuelve la incidencia."""
+    resultado = cargar_texto(texto)
+    assert resultado.ok is False
+    assert resultado.problema is None
+    errores = _errores(resultado)
+    assert [e.ubicacion for e in errores] == [ubicacion], errores
+    assert palabra in errores[0].mensaje.lower(), errores[0].mensaje
+    assert errores[0].sugerencia
+    assert _sin_error_inesperado(resultado.incidencias)
+    for campo in (errores[0].ubicacion, errores[0].mensaje, errores[0].sugerencia):
+        campo.encode("utf-8")
+        assert "Traceback" not in campo
+    return errores[0]
+
+
+def test_ejemplo_de_optimizacion_no_tiene_incidencias():
+    resultado = cargar_ejemplo("optimizacion_funcion.json")
+    assert resultado.ok
+    assert resultado.incidencias == []
+    assert _optimizacion_json() and cargar_texto(_optimizacion_json()).incidencias == []
+
+
+@pytest.mark.parametrize(
+    "cambios, ubicacion, palabra",
+    [
+        # Función objetivo
+        ({"funcion_objetivo": "x +"}, "funcion_objetivo", "función objetivo"),
+        ({"funcion_objetivo": "x + z"}, "funcion_objetivo", '"z"'),
+        ({"funcion_objetivo": "x.real"}, "funcion_objetivo", "atributos"),
+        ({"funcion_objetivo": "x^2"}, "funcion_objetivo", "**"),
+        ({"funcion_objetivo": "x <= 1"}, "funcion_objetivo", "comparaci"),
+        ({"funcion_objetivo": "__import__('os')"}, "funcion_objetivo", "__import__"),
+        ({"funcion_objetivo": "x" * 501}, "funcion_objetivo", "501"),
+        ({"funcion_objetivo": "\ud800"}, "funcion_objetivo", "función objetivo"),
+        # Restricciones (la ubicación cuenta desde 0)
+        ({"restricciones": ["x + y"]}, "restricciones[0]", "comparaci"),
+        ({"restricciones": ["x <= 1", "1 < x < 3"]}, "restricciones[1]", "encadenar"),
+        ({"restricciones": ["x <= 1", "x <= 2", "x != y"]}, "restricciones[2]", "!="),
+        ({"restricciones": ["x + w <= 4"]}, "restricciones[0]", '"w"'),
+        ({"restricciones": ["x <= \ud800"]}, "restricciones[0]", "restricción"),
+        # Variables
+        ({"variables": {"x": [5, 1], "y": [0, 1]}}, "variables.x", "mínimo"),
+        ({"variables": {"x": {"min": 0.2, "max": 0.8, "tipo": "entero"}, "y": [0, 1]}},
+         "variables.x", "entero"),
+        # Parámetros
+        (_parametros(poblacion=1), "parametros.poblacion", "población"),
+        (_parametros(poblacion=0), "parametros.poblacion", "población"),
+        (_parametros(generaciones=0), "parametros.generaciones", "generaciones"),
+        (_parametros(generaciones=-5), "parametros.generaciones", "generaciones"),
+        (_parametros(prob_mutacion=1.5), "parametros.prob_mutacion", "mutación"),
+        (_parametros(prob_mutacion=-0.1), "parametros.prob_mutacion", "mutación"),
+        (_parametros(prob_cruce=2), "parametros.prob_cruce", "cruce"),
+        (_parametros(poblacion=10, elitismo=10), "parametros.elitismo", "elitismo"),
+        (_parametros(poblacion=10, elitismo=11), "parametros.elitismo", "elitismo"),
+        (_parametros(elitismo=-1), "parametros.elitismo", "elitismo"),
+        (_parametros(poblacion=1001, generaciones=1000), "parametros", "evaluaciones"),
+        (_parametros(poblacion=10**18, generaciones=10**18), "parametros", "evaluaciones"),
+    ],
+)
+def test_optimizacion_invalida_es_un_error_ubicado(cambios, ubicacion, palabra):
+    _solo_un_error(_optimizacion_json(**cambios), ubicacion, palabra)
+
+
+@pytest.mark.parametrize(
+    "nombre", ["sin", "cos", "pi", "e", "min", "class", "if", "None", "2x", "x y", "x-y", "", "\ud800", "ﬁ"]
+)
+def test_nombre_de_variable_invalido_es_error_en_esa_variable(nombre):
+    texto = _optimizacion_json(
+        funcion_objetivo="1", restricciones=[], variables={nombre: [0, 1]}
+    )
+    error = _solo_un_error(texto, f"variables.{nombre}".encode("utf-8", "backslashreplace").decode(), "nombre")
+    assert "variable" in error.mensaje.lower()
+
+
+def test_los_limites_exactos_son_validos():
+    fronteras = [
+        _optimizacion_json(**_parametros(poblacion=1000, generaciones=1000)),
+        _optimizacion_json(**_parametros(poblacion=2, generaciones=1, elitismo=0)),
+        _optimizacion_json(**_parametros(poblacion=2, elitismo=1)),
+        _optimizacion_json(**_parametros(prob_cruce=0, prob_mutacion=1)),
+        _optimizacion_json(variables={"x": [3, 3], "y": [0, 1]}),  # min == max
+        _optimizacion_json(variables={"x": {"min": 0.5, "max": 1.5, "tipo": "entero"}, "y": [0, 1]}),
+        _optimizacion_json(variables={"x": {"min": -3, "max": -3, "tipo": "entero"}, "y": [0, 1]}),
+        _optimizacion_json(restricciones=["x == 1", "x >= y", "x < 3", "y > -3"]),
+        _optimizacion_json(restricciones=[]),
+    ]
+    for texto in fronteras:
+        resultado = cargar_texto(texto)
+        assert resultado.ok and resultado.incidencias == [], (texto, resultado.incidencias)
+
+
+def test_se_reportan_todos_los_errores_de_una_vez():
+    texto = _optimizacion_json(
+        funcion_objetivo="x +",
+        restricciones=["y", "x <= 1"],
+        variables={"x": [2, 1], "y": [0, 1]},
+        **_parametros(poblacion=1, prob_cruce=3),
+    )
+    resultado = cargar_texto(texto)
+    ubicaciones = {i.ubicacion for i in _errores(resultado)}
+    assert ubicaciones == {
+        "funcion_objetivo", "restricciones[0]", "variables.x",
+        "parametros.poblacion", "parametros.prob_cruce",
+    }
+
+
+def test_el_elitismo_no_se_compara_con_una_poblacion_invalida():
+    # Con poblacion = 1 el elitismo por defecto (2) no añade un segundo error.
+    _solo_un_error(_optimizacion_json(**_parametros(poblacion=1)), "parametros.poblacion", "población")
+
+
+def test_mas_de_diez_variables_es_advertencia():
+    def con(n):
+        nombres = [f"v{i}" for i in range(n)]
+        return cargar_texto(_optimizacion_json(
+            funcion_objetivo=" + ".join(nombres), restricciones=[],
+            variables={nombre: [0, 1] for nombre in nombres},
+        ))
+
+    assert con(MAX_VARIABLES).incidencias == []
+    resultado = con(MAX_VARIABLES + 1)
+    assert resultado.ok  # solo avisa
+    assert [(i.severidad, i.ubicacion) for i in resultado.incidencias] == [("advertencia", "variables")]
+    assert "11" in resultado.incidencias[0].mensaje
+
+
+def test_limite_de_restricciones():
+    validas = [f"x <= {i}" for i in range(MAX_RESTRICCIONES)]
+    assert cargar_texto(_optimizacion_json(restricciones=validas)).incidencias == []
+    # Con 101 no se compila ninguna: un solo error, aunque todas estén mal escritas.
+    rotas = ["x +"] * (MAX_RESTRICCIONES + 1)
+    error = _solo_un_error(_optimizacion_json(restricciones=rotas), "restricciones", "101")
+    assert str(MAX_RESTRICCIONES) in error.mensaje
+
+
+def test_limite_de_evaluaciones():
+    assert cargar_texto(_optimizacion_json(**_parametros(poblacion=1000, generaciones=1000))).ok
+    error = _solo_un_error(
+        _optimizacion_json(**_parametros(poblacion=1000, generaciones=1001)), "parametros", "evaluaciones"
+    )
+    assert "1,001,000" in error.mensaje and "1,000,000" in error.mensaje
+
+
+def test_muchas_variables_con_el_mismo_problema_se_agrupan():
+    variables = {f"v{i}": [5, 1] for i in range(500)}
+    error = _solo_un_error(
+        _optimizacion_json(funcion_objetivo="v0", restricciones=[], variables=variables),
+        "variables.v0", "500",
+    )
+    assert len(error.mensaje) < 400
+    nombres = {"sin": [0, 1], "cos": [0, 1], "pi": [0, 1], "x": [0, 1]}
+    error = _solo_un_error(
+        _optimizacion_json(funcion_objetivo="x", restricciones=[], variables=nombres),
+        "variables.sin", "función o constante",
+    )
+    assert "Otras 2 variables" in error.mensaje
+
+
+def test_los_mensajes_largos_se_acortan():
+    nombre = "v" * 5000
+    resultado = cargar_texto(_optimizacion_json(
+        funcion_objetivo="w" * 400, restricciones=["z" * 400 + " <= 1"],
+        variables={nombre: [2, 1]},
+    ))
+    for incidencia in resultado.incidencias:
+        assert len(incidencia.mensaje) < 400 and len(incidencia.ubicacion) < 100
+
+
+def test_validar_problema_directo_de_optimizacion():
+    problema = cargar_ejemplo("optimizacion_funcion.json").problema
+    assert isinstance(problema, ProblemaOptimizacion)
+    assert validar_problema(problema) == []
+    problema.funcion = "x +"
+    assert [i.ubicacion for i in validar_problema(problema)] == ["funcion_objetivo"]
+
+
+@pytest.mark.parametrize(
+    "problema",
+    [
+        ProblemaOptimizacion("max", None, {"x": Variable(0, 1)}, [], ParametrosGA()),
+        ProblemaOptimizacion("max", "x", {"x": Variable(0, 1)}, [None, 5], ParametrosGA()),
+        ProblemaOptimizacion("max", "x", {1: Variable(0, 1)}, [], ParametrosGA()),
+        ProblemaOptimizacion("max", "x", {"x": Variable("a", None)}, [], ParametrosGA()),
+        ProblemaOptimizacion("max", "x", {"x": Variable(0, 1, "entero")}, [], ParametrosGA(poblacion=None)),
+        ProblemaOptimizacion("max", "x", {"x": Variable(float("nan"), float("inf"), "entero")}, [], ParametrosGA()),
+        ProblemaOptimizacion("max", "x", {"x": Variable(0, 1)}, [], ParametrosGA(prob_cruce=float("nan"))),
+        ProblemaOptimizacion("max", "x", {}, "x <= 1", ParametrosGA()),
+        ProblemaOptimizacion("max", "x", {"x": Variable(0, 1)}, [], None),
+    ],
+)
+def test_validar_problema_de_optimizacion_nunca_lanza(problema):
+    incidencias = validar_problema(problema)
+    assert incidencias and all(isinstance(i, Incidencia) for i in incidencias)
+
+
+def test_un_nan_en_las_probabilidades_es_error_de_la_probabilidad():
+    problema = ProblemaOptimizacion(
+        "max", "x", {"x": Variable(0, 1)}, [], ParametrosGA(prob_cruce=float("nan"))
+    )
+    assert [i.ubicacion for i in validar_problema(problema)] == ["parametros.prob_cruce"]
 
 
 # ---------------------------------------------------------------------------
@@ -571,19 +798,24 @@ def _aleatorio_dict(rng):
 
 
 def _optimizacion(rng):
-    datos = {"funcion_objetivo": rng.choice(["x + y", "x + y", "x", "", "\ud800"])}
-    if rng.random() < 0.9:
-        datos["objetivo"] = rng.choice(["max", "min", "max", "min", "maximo", None, 3])
-    if rng.random() < 0.9:
+    # Casi siempre bien formada (la función y la restricción usan x e y, que existen)
+    # y con una parte corrupta al azar: así hay problemas que cargan y otros que no.
+    datos = {"funcion_objetivo": rng.choice(["x + y"] * 4 + ["x", "", "\ud800"])}
+    if rng.random() < 0.95:
+        datos["objetivo"] = rng.choice(["max", "min"] * 5 + ["maximo", None, 3])
+    if rng.random() < 0.95:
+        nombres = ["x", "y"] if rng.random() < 0.7 else [
+            rng.choice(["x", "y", "z"]) for _ in range(rng.randint(1, 3))
+        ]
         datos["variables"] = {
-            rng.choice(["x", "y", "z"]): rng.choice(
-                [[0, 1], [-5, 5], {"min": 0, "max": 3, "tipo": "entero"}] * 3
+            nombre: rng.choice(
+                [[0, 1], [-5, 5], {"min": 0, "max": 3, "tipo": "entero"}] * 10
                 + [[1], "x", None, {"min": "a"}]
             )
-            for _ in range(rng.randint(1, 3))
+            for nombre in nombres
         }
     if rng.random() < 0.4:
-        datos["restricciones"] = rng.choice([[], ["x < 3"], ["x < 3"], "x < 3", [1], None])
+        datos["restricciones"] = rng.choice([[], ["x < 3"], ["x < 3"], ["x < 3"], "x < 3", [1], None])
     if rng.random() < 0.4:
         datos["parametros"] = rng.choice(
             [{}, {"poblacion": 10}, {"poblacion": 10}, {"poblacion": "a"}, {"otro": 1}, 3]

@@ -7,7 +7,8 @@ Hay tres momentos, cada uno con su función:
   (valores mezclados, vecinos repetidos, matrices irregulares, grafos que
   superan los límites).
 * ``validar_problema``: sobre el ``Problema`` ya normalizado (bucles, costos
-  negativos, conexidad, límites).
+  negativos, conexidad, límites; en una optimización, sus expresiones,
+  variables y parámetros).
 * ``validar_seleccion``: sobre el inicio y el objetivo que elige el usuario.
 
 Ninguna función lanza excepciones: cada problema es una ``Incidencia`` de
@@ -17,15 +18,27 @@ español que nombra el nodo, la celda o el campo. Este módulo solo depende de
 """
 import functools
 import json
+import math
 from collections import Counter
 from itertools import chain
 from typing import Callable, Literal, TypeVar
 
 from integradora.datos.modelos import (
     Incidencia,
+    ParametrosGA,
     Problema,
     ProblemaGrafo,
     ProblemaLaberinto,
+    ProblemaOptimizacion,
+    Variable,
+)
+from integradora.optimizacion.expresiones import (
+    CONSTANTES_PERMITIDAS,
+    FUNCIONES_PERMITIDAS,
+    ErrorExpresion,
+    compilar_funcion,
+    compilar_restriccion,
+    validar_nombre_variable,
 )
 
 # Tamaño máximo de un archivo cargado, en bytes (lo comprueba el cargador).
@@ -33,8 +46,11 @@ MAX_BYTES = 5 * 1024 * 1024
 # Un grafo con más nodos o aristas es un error y ni siquiera se normaliza.
 MAX_NODOS = 2000
 MAX_ARISTAS = 20_000
-# Tope de variables de una función de optimización (lo aplica su validación).
+# Topes de una optimización: con más variables solo se avisa; con más
+# restricciones o más evaluaciones (población × generaciones) es un error.
 MAX_VARIABLES = 10
+MAX_RESTRICCIONES = 100
+MAX_EVALUACIONES = 1_000_000
 
 # Claves que puede traer un laberinto (solo o en formato extendido).
 _CLAVES_LABERINTO = frozenset({"laberinto", "inicio", "objetivo", "tipo"})
@@ -660,6 +676,197 @@ def _avisar_no_conexo(problema: ProblemaGrafo) -> list[Incidencia]:
     ]
 
 
+# ---------------------------------------------------------------------------
+# Optimización
+# ---------------------------------------------------------------------------
+
+_SUGERENCIA_EXPRESION = (
+    "Usa solo números, las variables declaradas, los operadores + - * / // % ** y las "
+    f"funciones {', '.join(FUNCIONES_PERMITIDAS)} (constantes: {', '.join(CONSTANTES_PERMITIDAS)})."
+)
+
+
+def _error_de_expresion(ubicacion: str, que: str, error: ErrorExpresion) -> Incidencia:
+    return crear_error(ubicacion, f"{que} no es válida. {error}", _SUGERENCIA_EXPRESION)
+
+
+def _error_de_variables(
+    afectadas: list[tuple[object, str]], singular: str, plural: str, sugerencia: str
+) -> Incidencia:
+    """Un solo error para todas las variables con el mismo problema (hay hasta miles).
+
+    Se ubica en la primera; ``singular`` y ``plural`` llevan ``{nombre}``/``{detalle}``
+    y ``{cuantas}``/``{ejemplos}``.
+    """
+    nombre, detalle = str(afectadas[0][0]), afectadas[0][1]
+    if len(afectadas) == 1:
+        mensaje = singular.format(nombre=_nombre(nombre), detalle=detalle)
+    else:
+        ejemplos = ", ".join(
+            f"{_nombre(str(n))} ({d})" for n, d in afectadas[:_MAX_EJEMPLOS]
+        ) + (", …" if len(afectadas) > _MAX_EJEMPLOS else "")
+        mensaje = plural.format(cuantas=f"{len(afectadas):,}", ejemplos=ejemplos)
+    return crear_error(_ubicacion("variables", recortar(nombre, 60)), mensaje, sugerencia)
+
+
+def _nombres_de_variables(
+    variables: dict[str, Variable]
+) -> tuple[list[str], list[Incidencia]]:
+    """Los nombres de variable válidos y el error (uno solo) de los que no lo son."""
+    validos: list[str] = []
+    invalidos = 0
+    primero: tuple[object, ErrorExpresion] | None = None
+    for nombre in variables:
+        try:
+            validar_nombre_variable(nombre)
+        except ErrorExpresion as error:
+            invalidos += 1
+            primero = primero or (nombre, error)
+        else:
+            validos.append(nombre)
+    if primero is None:
+        return validos, []
+    nombre, error = primero
+    resto = f" Otras {invalidos - 1:,} variables tienen un nombre no válido." if invalidos > 1 else ""
+    ubicacion = _ubicacion("variables", recortar(str(nombre), 60))
+    return validos, [
+        crear_error(ubicacion, f"{error}{resto}", "Elige un nombre corto como x, y, x1 o precio.")
+    ]
+
+
+def _validar_rangos(variables: dict[str, Variable]) -> list[Incidencia]:
+    """Variables con el mínimo mayor que el máximo o enteras sin ningún entero en su rango."""
+    invertidas: list[tuple[object, str]] = []
+    sin_enteros: list[tuple[object, str]] = []
+    for nombre, variable in variables.items():
+        minimo, maximo = variable.min, variable.max
+        if minimo > maximo:
+            invertidas.append((nombre, f"{minimo:g} > {maximo:g}"))
+        elif variable.tipo == "entero" and math.ceil(minimo) > math.floor(maximo):
+            sin_enteros.append((nombre, f"entre {minimo:g} y {maximo:g}"))
+    errores = []
+    if invertidas:
+        errores.append(
+            _error_de_variables(
+                invertidas,
+                "La variable {nombre} tiene el mínimo mayor que el máximo ({detalle}).",
+                "Hay {cuantas} variables con el mínimo mayor que el máximo, por ejemplo {ejemplos}.",
+                "Corrige los límites: el mínimo no puede ser mayor que el máximo.",
+            )
+        )
+    if sin_enteros:
+        errores.append(
+            _error_de_variables(
+                sin_enteros,
+                "La variable entera {nombre} no admite ningún número entero {detalle}.",
+                "Hay {cuantas} variables enteras cuyo rango no contiene ningún número "
+                "entero, por ejemplo {ejemplos}.",
+                'Amplía el rango para que incluya un número entero o usa el tipo "real".',
+            )
+        )
+    return errores
+
+
+def _validar_expresiones(p: ProblemaOptimizacion, nombres: list[str]) -> list[Incidencia]:
+    """Compila la función y las restricciones (las restricciones solo si no son demasiadas)."""
+    errores = []
+    try:
+        compilar_funcion(p.funcion, nombres)
+    except ErrorExpresion as error:
+        errores.append(_error_de_expresion("funcion_objetivo", "La función objetivo", error))
+    if len(p.restricciones) > MAX_RESTRICCIONES:
+        errores.append(
+            crear_error(
+                "restricciones",
+                f"Hay {len(p.restricciones):,} restricciones y el máximo permitido es "
+                f"{MAX_RESTRICCIONES}.",
+                "Elimina las que sobren o combínalas en menos condiciones.",
+            )
+        )
+        return errores
+    for indice, texto in enumerate(p.restricciones):
+        try:
+            compilar_restriccion(texto, nombres)
+        except ErrorExpresion as error:
+            que = f'La restricción "{recortar(str(texto), 40)}"'
+            errores.append(_error_de_expresion(f"restricciones[{indice}]", que, error))
+    return errores
+
+
+def _validar_parametros(parametros: ParametrosGA) -> list[Incidencia]:
+    """Población, generaciones, probabilidades, elitismo y evaluaciones totales."""
+    errores = []
+    poblacion, generaciones = parametros.poblacion, parametros.generaciones
+    if poblacion < 2:
+        errores.append(
+            crear_error(
+                "parametros.poblacion",
+                f"La población debe tener al menos 2 individuos (vale {poblacion:,}).",
+                "Usa una población de 2 o más individuos, por ejemplo 60.",
+            )
+        )
+    if generaciones < 1:
+        errores.append(
+            crear_error(
+                "parametros.generaciones",
+                f"El número de generaciones debe ser al menos 1 (vale {generaciones:,}).",
+                "Usa 1 o más generaciones, por ejemplo 120.",
+            )
+        )
+    for campo, nombre in (("prob_cruce", "de cruce"), ("prob_mutacion", "de mutación")):
+        valor = getattr(parametros, campo)
+        if not 0 <= valor <= 1:  # también falla con NaN
+            errores.append(
+                crear_error(
+                    f"parametros.{campo}",
+                    f"La probabilidad {nombre} debe estar entre 0 y 1 (vale {valor:g}).",
+                    "Escribe un número entre 0 y 1, por ejemplo 0.8.",
+                )
+            )
+    # Con una población inválida el elitismo no tiene contra qué compararse.
+    if poblacion >= 2 and not 0 <= parametros.elitismo < poblacion:
+        errores.append(
+            crear_error(
+                "parametros.elitismo",
+                f"El elitismo debe estar entre 0 y {poblacion - 1:,} (menor que la "
+                f"población, que es {poblacion:,}); vale {parametros.elitismo:,}.",
+                "El elitismo es cuántos de los mejores individuos pasan sin cambios a la "
+                "siguiente generación; por ejemplo 2.",
+            )
+        )
+    if poblacion > 0 and generaciones > 0 and poblacion * generaciones > MAX_EVALUACIONES:
+        errores.append(
+            crear_error(
+                "parametros",
+                f"La población ({poblacion:,}) por las generaciones ({generaciones:,}) son "
+                f"{poblacion * generaciones:,} evaluaciones y el máximo permitido es "
+                f"{MAX_EVALUACIONES:,}.",
+                "Reduce la población o el número de generaciones.",
+            )
+        )
+    return errores
+
+
+def _validar_optimizacion(p: ProblemaOptimizacion) -> list[Incidencia]:
+    """Reglas de una optimización: nombres, rangos, expresiones y parámetros (errores)."""
+    nombres, incidencias = _nombres_de_variables(p.variables)
+    incidencias += _validar_rangos(p.variables)
+    incidencias += _validar_expresiones(p, nombres)
+    incidencias += _validar_parametros(p.parametros)
+    if len(p.variables) > MAX_VARIABLES:
+        incidencias.append(
+            crear_advertencia(
+                "variables",
+                f"El problema tiene {len(p.variables):,} variables; con más de {MAX_VARIABLES} "
+                "el espacio de búsqueda crece mucho y el algoritmo genético necesita más "
+                "población y generaciones para converger.",
+                "Si el resultado no convence, aumenta la población y las generaciones o "
+                "reduce las variables.",
+            )
+        )
+    return incidencias
+
+
 @_sin_excepciones
 def validar_problema(p: Problema) -> list[Incidencia]:
     """Valida un problema ya normalizado.
@@ -667,8 +874,13 @@ def validar_problema(p: Problema) -> list[Incidencia]:
     Para un grafo comprueba los límites de tamaño (error), los bucles, los
     costos negativos y la conexidad (advertencias). **Quita los bucles del
     problema** (es lo único que modifica): no aportan nada a la búsqueda.
-    Los laberintos y los problemas de optimización no tienen reglas aquí.
+    Para una optimización compila la función y las restricciones con el parser
+    seguro y comprueba los nombres y rangos de las variables y los parámetros
+    del genético (errores), y avisa si hay más de ``MAX_VARIABLES`` variables.
+    Los laberintos no tienen reglas aquí.
     """
+    if isinstance(p, ProblemaOptimizacion):
+        return _validar_optimizacion(p)
     if not isinstance(p, ProblemaGrafo):
         return []
     adyacencia = p.adyacencia
