@@ -12,7 +12,11 @@ import pytest
 from integradora.busqueda import ALGORITMOS, Algoritmo
 from integradora.busqueda.dfs import dfs
 from integradora.busqueda.espacio import crear_espacio
-from integradora.busqueda.resultado import NOTA_SIN_RUTA, pasos_a_dataframe
+from integradora.busqueda.resultado import (
+    NOTA_SIN_RUTA,
+    PREFIJO_TOPE_DE_PASOS,
+    pasos_a_dataframe,
+)
 from integradora.datos.cargador import cargar_ejemplo
 from integradora.datos.modelos import ProblemaGrafo
 from tests.referencia_clase import dfs_clase
@@ -262,3 +266,32 @@ def test_el_registro_ejecuta_el_algoritmo():
     res = algoritmo.funcion(espacio_de_ejemplo("grafo_lista.json"), "A", "H", registrar=False)
     assert res.algoritmo == algoritmo.nombre
     assert res.ruta == ["A", "B", "E", "H"]
+
+
+def test_con_tope_la_nota_de_costos_sigue_primero_y_la_del_tope_va_despues(monkeypatch):
+    esp = espacio_de_ejemplo("grafo_costos.json")
+    completo = dfs(esp, "A", "H")
+    assert completo.expansiones > 2
+    monkeypatch.setattr("integradora.busqueda.resultado.MAX_PASOS_REGISTRADOS", 2)
+    res = dfs(esp, "A", "H")
+    assert res.notas == [
+        NOTA_COSTOS,
+        f"Solo se registraron los primeros 2 pasos de {completo.expansiones}; "
+        "el algoritmo corrió completo.",
+    ]
+    assert res.notas[1].startswith(PREFIJO_TOPE_DE_PASOS)
+    assert [paso.actual for paso in res.pasos] == completo.orden_expansion[:2]
+    assert res.ruta == completo.ruta and res.costo == completo.costo
+
+
+def test_con_tope_sin_ruta_las_notas_van_en_orden(monkeypatch):
+    esp = espacio_grafo({"A": ["B", "C"], "B": ["D"], "C": ["D"], "D": [], "Z": []})
+    completo = dfs(esp, "A", "Z")
+    assert completo.notas == [NOTA_SIN_RUTA] and completo.expansiones == 4
+    monkeypatch.setattr("integradora.busqueda.resultado.MAX_PASOS_REGISTRADOS", 2)
+    res = dfs(esp, "A", "Z")
+    assert res.notas == [
+        "Solo se registraron los primeros 2 pasos de 4; el algoritmo corrió completo.",
+        NOTA_SIN_RUTA,
+    ]
+    assert len(res.pasos) == 2 and res.encontrada is False

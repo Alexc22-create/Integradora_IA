@@ -7,8 +7,9 @@ tabla que muestra la interfaz.
 También viven aquí las piezas que comparten todos los algoritmos y que no
 dependen de cómo recorre cada uno la frontera: el costo de una ruta, la
 validación de inicio y objetivo, el resultado de una búsqueda que no llega a
-empezar, la reconstrucción de la ruta a partir de los padres y el cierre del
-resultado de una búsqueda que sí corrió (``resultado_final``).
+empezar, la reconstrucción de la ruta a partir de los padres, el registro acotado
+de los pasos (``RegistroDePasos``) y el cierre del resultado de una búsqueda que
+sí corrió (``resultado_final``).
 """
 from dataclasses import dataclass, field
 
@@ -183,6 +184,57 @@ def reconstruir_ruta(padre: dict[Estado, Estado | None], objetivo: Estado) -> li
     return ruta
 
 
+# Cuántos pasos (filas de la tabla) se guardan como máximo en un resultado. Cada paso
+# lleva copias de la frontera y de los visitados (y UCS también de los mejores costos),
+# así que guardarlos todos crece con el cuadrado del tamaño del espacio: un laberinto
+# libre de 100 x 100 llegaba a 3 GB. Más allá del tope el algoritmo sigue corriendo
+# completo (la ruta, el costo y los conteos no cambian), pero ya no arma más pasos.
+MAX_PASOS_REGISTRADOS = 2000
+
+# Las notas de UCS por una entrada obsoleta empiezan así. La interfaz las agrupa y las
+# acota porque su número crece con la entrada (``mostrar_notas`` en ``app.py``).
+PREFIJO_ENTRADA_IGNORADA = "Entrada ignorada"
+
+# La nota que avisa de que los pasos se recortaron empieza así (ver ``resultado_final``).
+PREFIJO_TOPE_DE_PASOS = "Solo se registraron los primeros"
+
+
+class RegistroDePasos:
+    """Los pasos de una búsqueda, con el tope ``MAX_PASOS_REGISTRADOS``.
+
+    Con ``registrar=False`` no guarda nada ni cuenta nada (``activo`` es siempre falso).
+    Con ``registrar=True`` guarda los primeros ``MAX_PASOS_REGISTRADOS`` pasos; los
+    siguientes no se guardan y quedan contados en ``omitidos``. Los algoritmos
+    preguntan ``activo`` al inicio de cada iteración y solo arman el ``Paso`` (y las
+    copias de la frontera y de los visitados que lleva) si es verdadero; si no, llaman
+    a ``omitir()``. El tope se lee al usarlo, no al crear el registro.
+    """
+
+    def __init__(self, registrar: bool) -> None:
+        self._registrar = registrar
+        self.pasos: list[Paso] = []
+        self.omitidos = 0
+
+    @property
+    def activo(self) -> bool:
+        """Si hace falta armar el siguiente paso: se registra y aún no se llegó al tope."""
+        return self._registrar and len(self.pasos) < MAX_PASOS_REGISTRADOS
+
+    def agregar(self, paso: Paso) -> None:
+        """Guarda ``paso`` si se registra y cabe; si ya no cabe, lo cuenta como omitido."""
+        if not self._registrar:
+            return
+        if len(self.pasos) < MAX_PASOS_REGISTRADOS:
+            self.pasos.append(paso)
+        else:
+            self.omitidos += 1
+
+    def omitir(self) -> None:
+        """Cuenta una iteración cuyo paso no se armó porque ya se llegó al tope."""
+        if self._registrar:
+            self.omitidos += 1
+
+
 def resultado_final(
     algoritmo: str,
     espacio: EspacioBusqueda,
@@ -191,7 +243,7 @@ def resultado_final(
     encontrada: bool,
     padre: dict[Estado, Estado | None],
     orden_expansion: list[Estado],
-    pasos: list[Paso],
+    registro: RegistroDePasos,
     generados: int,
     notas: list[str],
     interrumpida: bool = False,
@@ -203,16 +255,35 @@ def resultado_final(
     ``NOTA_SIN_RUTA`` al final de las notas, salvo que la búsqueda haya quedado
     ``interrumpida`` antes de agotar la frontera (UCS con un costo negativo): entonces
     no se sabe si existe ruta y la nota que explica el corte ya va en ``notas``. Las
-    expansiones son las de ``orden_expansion``. No modifica ``notas`` ni comparte la
-    lista con el resultado.
+    expansiones son las de ``orden_expansion``. Los ``pasos`` son los de ``registro``.
+
+    Si el ``registro`` omitió pasos por el tope, se añade una nota que lo avisa
+    (``PREFIJO_TOPE_DE_PASOS``). Va después de las notas propias del algoritmo y antes
+    de la primera nota ``PREFIJO_ENTRADA_IGNORADA`` (sin reordenar ninguna), o al final
+    de ``notas`` si no hay ninguna; ``NOTA_SIN_RUTA`` siempre queda al final. Con
+    ``registrar=False`` nunca hay nota: quien no pide los pasos no necesita el aviso.
+
+    No modifica ``notas`` ni comparte la lista con el resultado.
     """
+    notas = list(notas)
+    if registro.omitidos:
+        nota_tope = (
+            f"{PREFIJO_TOPE_DE_PASOS} {MAX_PASOS_REGISTRADOS} pasos de {len(orden_expansion)}; "
+            "el algoritmo corrió completo."
+        )
+        posicion = next(
+            (i for i, nota in enumerate(notas) if nota.startswith(PREFIJO_ENTRADA_IGNORADA)),
+            len(notas),
+        )
+        notas.insert(posicion, nota_tope)
+
     if encontrada:
         ruta = reconstruir_ruta(padre, objetivo)
         costo = costo_de_ruta(espacio, ruta)
-        notas = list(notas)
     else:
         ruta, costo = None, None
-        notas = list(notas) if interrumpida else notas + [NOTA_SIN_RUTA]
+        if not interrumpida:
+            notas.append(NOTA_SIN_RUTA)
 
     return ResultadoBusqueda(
         algoritmo=algoritmo,
@@ -220,7 +291,7 @@ def resultado_final(
         ruta=ruta,
         costo=costo,
         orden_expansion=orden_expansion,
-        pasos=pasos,
+        pasos=registro.pasos,
         expansiones=len(orden_expansion),
         generados=generados,
         notas=notas,

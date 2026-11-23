@@ -17,6 +17,7 @@ DFS ignora los costos al buscar y no garantiza la ruta más corta ni la más bar
 from integradora.busqueda.espacio import EspacioBusqueda, Estado
 from integradora.busqueda.resultado import (
     Paso,
+    RegistroDePasos,
     ResultadoBusqueda,
     problemas_de_entrada,
     resultado_entrada_invalida,
@@ -36,9 +37,12 @@ def dfs(
     """Busca una ruta de ``inicio`` a ``objetivo`` yendo siempre a lo más profundo.
 
     Con ``registrar=False`` no se guardan los ``pasos`` (para medir el tiempo del
-    algoritmo sin el costo de armar la tabla). Un ``inicio`` u ``objetivo`` que no
-    sea un estado del espacio (o que sea una pared) no lanza una excepción: la
-    búsqueda no se encuentra y las ``notas`` dicen cuál es el problema.
+    algoritmo sin el costo de armar la tabla). Con ``registrar=True`` se guardan los
+    primeros ``MAX_PASOS_REGISTRADOS``: pasado ese tope el algoritmo sigue corriendo
+    completo (ruta, costo y conteos no cambian) pero ya no arma más pasos, y una nota
+    lo avisa. Un ``inicio`` u ``objetivo`` que no sea un estado del espacio (o que sea
+    una pared) no lanza una excepción: la búsqueda no se encuentra y las ``notas``
+    dicen cuál es el problema.
     """
     notas = [NOTA_COSTOS] if espacio.ponderado else []
 
@@ -54,13 +58,15 @@ def dfs(
     padre: dict[Estado, Estado | None] = {inicio: None}
 
     orden_expansion: list[Estado] = []
-    pasos: list[Paso] = []
+    registro = RegistroDePasos(registrar)
     generados = 1  # el inicio
     iteracion = 0
     encontrada = False
 
     while pila:
-        frontera_antes = list(pila) if registrar else []
+        # Solo se arma el paso (y sus copias de la pila y de los visitados) si cabe en el tope.
+        registrando = registro.activo
+        frontera_antes = list(pila) if registrando else []
 
         # LIFO = Last In, First Out: sale el último nodo agregado
         actual = pila.pop()
@@ -79,8 +85,8 @@ def dfs(
                     agregados.append(vecino)
             generados += len(agregados)
 
-        if registrar:
-            pasos.append(
+        if registrando:
+            registro.agregar(
                 Paso(
                     iteracion=iteracion,
                     actual=actual,
@@ -91,6 +97,8 @@ def dfs(
                     visitados=list(padre),
                 )
             )
+        else:
+            registro.omitir()
 
         # Como en el notebook, al llegar al objetivo se sale sin expandirlo.
         if actual == objetivo:
@@ -105,7 +113,7 @@ def dfs(
         encontrada=encontrada,
         padre=padre,
         orden_expansion=orden_expansion,
-        pasos=pasos,
+        registro=registro,
         generados=generados,
         notas=notas,
     )

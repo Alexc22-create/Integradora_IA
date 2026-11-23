@@ -19,7 +19,13 @@ from streamlit.testing.v1 import AppTest
 from integradora.busqueda import ALGORITMOS, Algoritmo
 from integradora.busqueda.bfs import bfs
 from integradora.busqueda.espacio import crear_espacio
-from integradora.busqueda.resultado import pasos_a_dataframe
+from integradora.busqueda.resultado import (
+    NOTA_SIN_RUTA,
+    PREFIJO_ENTRADA_IGNORADA,
+    PREFIJO_TOPE_DE_PASOS,
+    pasos_a_dataframe,
+)
+from integradora.busqueda.ucs import ucs
 from integradora.datos.cargador import cargar_ejemplo, cargar_texto, listar_ejemplos
 from integradora.datos.modelos import (
     Incidencia,
@@ -984,3 +990,165 @@ def test_la_tabla_de_cada_ejemplo_y_algoritmo_se_serializa_con_arrow(ejemplo, al
     tabla, _ = pasos_a_dataframe(resultado, espacio, max_filas=500)
     assert len(tabla) > 0
     pa.Table.from_pandas(tabla)  # no debe lanzar
+
+
+# ---------------------------------------------------------------------------
+# Notas acotadas: UCS genera una "Entrada ignorada" por cada nodo que mejora, y su número
+# crece con la entrada (un grafo denso de 2000 nodos daba unas 1300 cajas de aviso)
+# ---------------------------------------------------------------------------
+
+MAX_IGNORADAS_VISIBLES = 5
+
+
+def grafo_con_entradas_obsoletas(pares: int) -> ProblemaGrafo:
+    """``A`` llega a cada ``B{i}`` con costo 10 y por ``C{i}`` con costo 2: ``pares`` obsoletas.
+
+    ``Z`` se alcanza desde ``A`` con costo 100 (la ruta existe) y ``Y`` no se alcanza desde
+    ninguna parte (no existe ruta). UCS extrae las ``pares`` entradas con costo 10 antes de
+    llegar a ``Z`` o de agotar la cola.
+    """
+    adyacencia: dict[str, dict[str, float]] = {"A": {"Z": 100.0}, "Z": {}, "Y": {}}
+    for i in range(pares):
+        adyacencia["A"][f"B{i}"] = 10.0
+        adyacencia["A"][f"C{i}"] = 1.0
+        adyacencia[f"C{i}"] = {f"B{i}": 1.0}
+        adyacencia[f"B{i}"] = {}
+    return ProblemaGrafo(adyacencia=adyacencia, dirigido=True, ponderado=True, tipo="grafo")
+
+
+def correr_ucs_en_la_app(problema: ProblemaGrafo, objetivo: str) -> AppTest:
+    at = nueva_app({"obsoletas.json": ResultadoCarga(problema, [])})
+    elegir_archivo(at, "obsoletas.json")
+    at.multiselect(key="algoritmos::obsoletas.json").set_value(["UCS"]).run()
+    elegir_nodos(at, "obsoletas.json", "A", objetivo)
+    ejecutar(at)
+    assert not at.exception
+    assert len(at.error) == 0
+    return at
+
+
+def valores(elementos) -> list[str]:
+    return [elemento.value for elemento in elementos]
+
+
+def ignoradas_en(elementos) -> list[str]:
+    return [v for v in valores(elementos) if v.startswith(PREFIJO_ENTRADA_IGNORADA)]
+
+
+@pytest.mark.parametrize("pares", [30, 150])
+def test_con_ruta_las_entradas_ignoradas_se_acotan_y_se_cuenta_el_resto(pares):
+    problema = grafo_con_entradas_obsoletas(pares)
+    notas = ucs(crear_espacio(problema), "A", "Z").notas
+    assert len(notas) == pares  # el algoritmo sí genera todas las notas
+
+    at = correr_ucs_en_la_app(problema, "Z")
+    assert valores(at.success) == ["Ruta: A → Z"]
+    assert len(at.warning) == 0
+    assert ignoradas_en(at.info) == notas[:MAX_IGNORADAS_VISIBLES]
+    assert f"… y {pares - MAX_IGNORADAS_VISIBLES} entradas ignoradas más" in valores(at.caption)
+    # En total, un puñado de cajas de aviso, no una por nota.
+    assert len(at.info) + len(at.warning) <= MAX_IGNORADAS_VISIBLES + 2
+
+
+@pytest.mark.parametrize("pares", [30, 150])
+def test_sin_ruta_las_entradas_ignoradas_tambien_se_acotan(pares):
+    problema = grafo_con_entradas_obsoletas(pares)
+    notas = ucs(crear_espacio(problema), "A", "Y").notas
+    assert notas[-1] == NOTA_SIN_RUTA and len(notas) == pares + 1
+
+    at = correr_ucs_en_la_app(problema, "Y")
+    assert len(at.success) == 0
+    # La rama sin ruta conserva su propio aviso (nivel de advertencia)...
+    assert any("No existe ruta" in aviso for aviso in valores(at.warning))
+    # ...y las entradas ignoradas van al mismo nivel que con ruta: informativas y acotadas.
+    assert ignoradas_en(at.warning) == []
+    assert ignoradas_en(at.info) == notas[:MAX_IGNORADAS_VISIBLES]
+    assert f"… y {pares - MAX_IGNORADAS_VISIBLES} entradas ignoradas más" in valores(at.caption)
+    assert len(at.info) + len(at.warning) <= MAX_IGNORADAS_VISIBLES + 2
+
+
+def test_el_resto_de_entradas_ignoradas_en_singular():
+    at = correr_ucs_en_la_app(grafo_con_entradas_obsoletas(MAX_IGNORADAS_VISIBLES + 1), "Z")
+    assert len(ignoradas_en(at.info)) == MAX_IGNORADAS_VISIBLES
+    assert "… y 1 entrada ignorada más" in valores(at.caption)
+
+
+@pytest.mark.parametrize("pares", [1, MAX_IGNORADAS_VISIBLES])
+@pytest.mark.parametrize("objetivo", ["Z", "Y"])
+def test_con_cinco_o_menos_entradas_ignoradas_se_muestran_todas_sin_resto(pares, objetivo):
+    problema = grafo_con_entradas_obsoletas(pares)
+    notas = ucs(crear_espacio(problema), "A", objetivo).notas
+    at = correr_ucs_en_la_app(problema, objetivo)
+    assert ignoradas_en(at.info) == [n for n in notas if n.startswith(PREFIJO_ENTRADA_IGNORADA)]
+    assert len(ignoradas_en(at.info)) == pares
+    assert not any("ignoradas más" in c or "ignorada más" in c for c in valores(at.caption))
+
+
+def test_las_entradas_ignoradas_se_muestran_escapadas():
+    # Un nombre de nodo con signos de markdown no debe interpretarse en la nota acotada.
+    adyacencia = {
+        "A": {"*x*": 10.0, "C": 1.0, "Z": 100.0},
+        "C": {"*x*": 1.0},
+        "*x*": {},
+        "Z": {},
+    }
+    problema = ProblemaGrafo(adyacencia=adyacencia, dirigido=True, ponderado=True, tipo="grafo")
+    at = correr_ucs_en_la_app(problema, "Z")
+    (nota,) = ignoradas_en(at.info)
+    assert nota == "Entrada ignorada: \\*x\\* con costo 10"
+    assert desescapar(nota) == "Entrada ignorada: *x* con costo 10"
+
+
+# --- la nota del tope de pasos, en las dos ramas ---
+
+
+def _con_tope(monkeypatch, tope: int) -> None:
+    monkeypatch.setattr("integradora.busqueda.resultado.MAX_PASOS_REGISTRADOS", tope)
+
+
+def test_la_nota_del_tope_se_muestra_como_aviso_informativo_con_ruta(monkeypatch):
+    _con_tope(monkeypatch, 3)
+    abierto = ProblemaLaberinto(matriz=[[0] * 6 for _ in range(6)])
+    at = nueva_app({"abierto.json": ResultadoCarga(abierto, [])})
+    elegir_archivo(at, "abierto.json")
+    ejecutar(at)
+    assert not at.exception
+    assert len(at.error) == 0
+    avisos = [v for v in valores(at.info) if v.startswith(PREFIJO_TOPE_DE_PASOS)]
+    assert len(avisos) == 3  # una por algoritmo (BFS, DFS y UCS)
+    assert all("primeros 3 pasos" in aviso for aviso in avisos)
+    assert all("el algoritmo corrió completo." in aviso for aviso in avisos)
+    assert [len(tabla.value) for tabla in at.dataframe] == [3, 3, 3]
+    assert len(at.success) == 3  # el resultado no cambia: las tres encontraron ruta
+    assert not [v for v in valores(at.warning) if v.startswith(PREFIJO_TOPE_DE_PASOS)]
+
+
+def test_la_nota_del_tope_sin_ruta_es_informativa_y_va_antes_que_las_ignoradas(monkeypatch):
+    _con_tope(monkeypatch, 2)
+    problema = grafo_con_entradas_obsoletas(8)
+    at = correr_ucs_en_la_app(problema, "Y")
+    infos = valores(at.info)
+    (posicion,) = [i for i, v in enumerate(infos) if v.startswith(PREFIJO_TOPE_DE_PASOS)]
+    primera_ignorada = next(
+        i for i, v in enumerate(infos) if v.startswith(PREFIJO_ENTRADA_IGNORADA)
+    )
+    assert posicion < primera_ignorada
+    assert any("No existe ruta" in aviso for aviso in valores(at.warning))
+    assert not [v for v in valores(at.warning) if v.startswith(PREFIJO_TOPE_DE_PASOS)]
+    assert "… y 3 entradas ignoradas más" in valores(at.caption)
+
+
+def test_las_notas_que_no_son_entradas_ignoradas_siguen_todas_visibles(monkeypatch):
+    # BFS y DFS llevan la nota de costos (grafo ponderado) además de la del tope.
+    _con_tope(monkeypatch, 2)
+    at = nueva_app()
+    elegir_archivo(at, "grafo_costos.json")
+    elegir_nodos(at, "grafo_costos.json", "A", "H")
+    ejecutar(at)
+    assert not at.exception
+    infos = valores(at.info)
+    assert "BFS minimiza pasos, no costo" in infos
+    assert "DFS no minimiza costo" in infos
+    assert len([v for v in infos if v.startswith(PREFIJO_TOPE_DE_PASOS)]) == 3
+    assert "Entrada ignorada: E con costo 9" in infos  # las de UCS, menos de cinco: todas
+    assert "Entrada ignorada: G con costo 9" in infos

@@ -9,13 +9,20 @@ declaran una heurística, así que esos algoritmos no podrían ejecutarse sobre 
 """
 import dataclasses
 import random
+import time
+import tracemalloc
 
 import networkx as nx
 import pytest
 
 from integradora.busqueda import ALGORITMOS, Algoritmo
 from integradora.busqueda.bfs import bfs
-from integradora.busqueda.resultado import NOTA_SIN_RUTA, pasos_a_dataframe
+from integradora.busqueda.resultado import (
+    MAX_PASOS_REGISTRADOS,
+    NOTA_SIN_RUTA,
+    PREFIJO_TOPE_DE_PASOS,
+    pasos_a_dataframe,
+)
 from tests.utiles import espacio_de_ejemplo, espacio_grafo, espacio_laberinto
 
 
@@ -255,3 +262,198 @@ def test_extremo_raro_en_laberinto_no_lanza(nombre, raro):
     texto = raro if isinstance(raro, str) else repr(raro)
     _verifica_no_encontrada(_correr(nombre, esp, raro, (1, 1)), [("inicio", texto)])
     _verifica_no_encontrada(_correr(nombre, esp, (0, 0), raro), [("objetivo", texto)])
+
+
+# --- tope de pasos registrados: el algoritmo corre completo, la tabla no crece sin límite ---
+
+# Un grafo de 10 nodos con dos caminos de ida y vuelta: todo algoritmo expande más de 3.
+GRAFO_DE_ROMBOS = {
+    "A": ["B", "C"],
+    "B": ["D", "E"],
+    "C": ["F", "G"],
+    "D": ["H"],
+    "E": ["H"],
+    "F": ["I"],
+    "G": ["I"],
+    "H": ["J"],
+    "I": ["J"],
+    "J": [],
+}
+
+
+def _con_tope(monkeypatch, tope: int) -> None:
+    monkeypatch.setattr("integradora.busqueda.resultado.MAX_PASOS_REGISTRADOS", tope)
+
+
+def _nota_del_tope(tope: int, expansiones: int) -> str:
+    return (
+        f"Solo se registraron los primeros {tope} pasos de {expansiones}; "
+        "el algoritmo corrió completo."
+    )
+
+
+def _verifica_recorte(nombre, espacio, inicio, objetivo, monkeypatch, tope=3) -> None:
+    """Con ``tope`` pasos: mismo resultado, los primeros ``tope`` pasos y una sola nota."""
+    completo = _correr(nombre, espacio, inicio, objetivo)
+    assert completo.expansiones > tope  # el caso sí se recorta
+    assert not any(nota.startswith(PREFIJO_TOPE_DE_PASOS) for nota in completo.notas)
+
+    _con_tope(monkeypatch, tope)
+    recortado = _correr(nombre, espacio, inicio, objetivo)
+
+    assert len(recortado.pasos) == tope
+    assert recortado.pasos == completo.pasos[:tope]
+    # El algoritmo corrió completo: lo único que cambia son los pasos y la nota del tope.
+    notas_del_tope = [n for n in recortado.notas if n.startswith(PREFIJO_TOPE_DE_PASOS)]
+    assert notas_del_tope == [_nota_del_tope(tope, completo.expansiones)]
+    notas_propias = [n for n in recortado.notas if n not in notas_del_tope]
+    assert notas_propias == completo.notas
+    assert (
+        dataclasses.replace(recortado, pasos=completo.pasos, notas=completo.notas) == completo
+    )
+    assert recortado.expansiones == completo.expansiones
+
+
+@pytest.mark.parametrize("nombre", EN_GRAFO)
+def test_con_tope_el_grafo_da_el_mismo_resultado_y_solo_recorta_los_pasos(nombre, monkeypatch):
+    _verifica_recorte(nombre, espacio_grafo(GRAFO_DE_ROMBOS), "A", "J", monkeypatch)
+
+
+@pytest.mark.parametrize("nombre", EN_GRAFO)
+def test_con_tope_el_grafo_de_ejemplo_da_el_mismo_resultado(nombre, monkeypatch):
+    _verifica_recorte(nombre, espacio_de_ejemplo("grafo_costos.json"), "A", "H", monkeypatch, 2)
+
+
+@pytest.mark.parametrize("nombre", EN_LABERINTO)
+def test_con_tope_el_laberinto_da_el_mismo_resultado_y_solo_recorta_los_pasos(
+    nombre, monkeypatch
+):
+    espacio = espacio_laberinto([[0] * 5 for _ in range(5)])
+    _verifica_recorte(nombre, espacio, (0, 0), (4, 4), monkeypatch, 4)
+
+
+@pytest.mark.parametrize("nombre", EN_LABERINTO)
+def test_con_tope_la_ruta_y_el_costo_son_los_de_la_busqueda_sin_tope(nombre, monkeypatch):
+    espacio = espacio_laberinto([[0, 0, 0, 0], [1, 1, 1, 0], [0, 0, 0, 0], [0, 1, 1, 1]])
+    completo = _correr(nombre, espacio, (0, 0), (2, 0))
+    _con_tope(monkeypatch, 2)
+    recortado = _correr(nombre, espacio, (0, 0), (2, 0))
+    assert recortado.encontrada is completo.encontrada is True
+    assert recortado.ruta == completo.ruta
+    assert recortado.costo == completo.costo
+    assert recortado.orden_expansion == completo.orden_expansion
+    assert recortado.generados == completo.generados
+
+
+@pytest.mark.parametrize("nombre", EN_GRAFO)
+def test_con_tope_sin_ruta_la_nota_del_tope_va_antes_de_la_de_ruta_inexistente(
+    nombre, monkeypatch
+):
+    adyacencia = {**GRAFO_DE_ROMBOS, "J": [], "Z": []}
+    espacio = espacio_grafo(adyacencia)
+    completo = _correr(nombre, espacio, "A", "Z")
+    assert completo.encontrada is False
+    _con_tope(monkeypatch, 3)
+    recortado = _correr(nombre, espacio, "A", "Z")
+    assert recortado.encontrada is False and recortado.ruta is None and recortado.costo is None
+    assert recortado.notas[-1] == NOTA_SIN_RUTA
+    assert recortado.notas[-2] == _nota_del_tope(3, completo.expansiones)
+    assert recortado.notas[:-2] == completo.notas[:-1]
+
+
+@pytest.mark.parametrize("nombre", EN_LABERINTO)
+def test_con_tope_sin_registrar_no_hay_pasos_ni_nota(nombre, monkeypatch):
+    espacio = espacio_laberinto([[0] * 5 for _ in range(5)])
+    completo = _correr(nombre, espacio, (0, 0), (4, 4))
+    _con_tope(monkeypatch, 3)
+    sin_pasos = _correr(nombre, espacio, (0, 0), (4, 4), registrar=False)
+    assert sin_pasos.pasos == []
+    assert sin_pasos.notas == completo.notas
+    assert dataclasses.replace(completo, pasos=[]) == sin_pasos
+
+
+@pytest.mark.parametrize("nombre", EN_LABERINTO)
+def test_justo_en_el_tope_no_se_recorta_nada_y_un_paso_menos_si(nombre, monkeypatch):
+    espacio = espacio_laberinto([[0] * 4 for _ in range(4)])
+    completo = _correr(nombre, espacio, (0, 0), (3, 3))
+    n = completo.expansiones
+
+    _con_tope(monkeypatch, n)
+    assert _correr(nombre, espacio, (0, 0), (3, 3)) == completo
+
+    _con_tope(monkeypatch, n - 1)
+    uno_menos = _correr(nombre, espacio, (0, 0), (3, 3))
+    assert len(uno_menos.pasos) == n - 1
+    assert _nota_del_tope(n - 1, n) in uno_menos.notas
+
+
+@pytest.mark.parametrize("nombre", EN_LABERINTO)
+def test_con_tope_la_tabla_sigue_avisando_de_su_truncado(nombre, monkeypatch):
+    espacio = espacio_laberinto([[0] * 5 for _ in range(5)])
+    _con_tope(monkeypatch, 4)
+    res = _correr(nombre, espacio, (0, 0), (4, 4))
+    tabla, truncada = pasos_a_dataframe(res, espacio, max_filas=3)
+    assert len(tabla) == 3 and truncada is True
+    tabla, truncada = pasos_a_dataframe(res, espacio, max_filas=4)
+    assert len(tabla) == 4 and truncada is False
+
+
+@pytest.mark.parametrize("nombre", EN_LABERINTO)
+def test_con_el_tope_real_un_espacio_chico_no_lleva_nota(nombre):
+    espacio = espacio_laberinto([[0] * 6 for _ in range(6)])
+    res = _correr(nombre, espacio, (0, 0), (5, 5))
+    assert len(res.pasos) == res.expansiones <= MAX_PASOS_REGISTRADOS
+    assert not any(nota.startswith(PREFIJO_TOPE_DE_PASOS) for nota in res.notas)
+
+
+# --- un laberinto libre de 100 x 100: ni la memoria ni el tiempo se disparan ---
+
+# Del rincón de arriba a la izquierda al de abajo a la derecha: BFS, DFS y UCS expanden
+# bastante más que el tope (BFS y UCS casi las 10 000 celdas; DFS, unas 5 000).
+LADO_GRANDE = 100
+LIMITE_DE_MEMORIA = 250 * 1024 * 1024  # bytes de pico, medidos con tracemalloc
+LIMITE_DE_TIEMPO_S = 10.0
+CON_TOPE_EN_EL_LABERINTO_LIBRE = ("BFS", "DFS", "UCS")
+
+
+def _laberinto_libre_grande():
+    return espacio_laberinto([[0] * LADO_GRANDE for _ in range(LADO_GRANDE)])
+
+
+def _fin() -> tuple[int, int]:
+    return (LADO_GRANDE - 1, LADO_GRANDE - 1)
+
+
+def _verifica_resultado_grande(nombre, res) -> None:
+    assert res.encontrada is True
+    assert res.ruta[0] == (0, 0) and res.ruta[-1] == _fin()
+    assert res.costo >= 2 * (LADO_GRANDE - 1)  # la distancia Manhattan es la mínima
+    assert len(res.pasos) == min(res.expansiones, MAX_PASOS_REGISTRADOS)
+    if nombre in CON_TOPE_EN_EL_LABERINTO_LIBRE:
+        assert res.expansiones > MAX_PASOS_REGISTRADOS
+        assert len(res.pasos) == MAX_PASOS_REGISTRADOS == 2000
+        assert sum(nota.startswith(PREFIJO_TOPE_DE_PASOS) for nota in res.notas) == 1
+        assert _nota_del_tope(MAX_PASOS_REGISTRADOS, res.expansiones) in res.notas
+
+
+@pytest.mark.parametrize("nombre", EN_LABERINTO)
+def test_laberinto_libre_de_100_por_100_registrando_usa_poca_memoria(nombre):
+    espacio = _laberinto_libre_grande()
+    tracemalloc.start()
+    try:
+        res = _correr(nombre, espacio, (0, 0), _fin(), registrar=True)
+        _actual, pico = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    _verifica_resultado_grande(nombre, res)
+    assert pico <= LIMITE_DE_MEMORIA, f"{nombre}: pico de {pico / 1024 / 1024:.0f} MB"
+
+
+@pytest.mark.parametrize("nombre", EN_LABERINTO)
+def test_laberinto_libre_de_100_por_100_registrando_tarda_poco(nombre):
+    espacio = _laberinto_libre_grande()
+    inicio = time.perf_counter()
+    res = _correr(nombre, espacio, (0, 0), _fin(), registrar=True)
+    duracion = time.perf_counter() - inicio
+    _verifica_resultado_grande(nombre, res)
+    assert duracion < LIMITE_DE_TIEMPO_S, f"{nombre}: {duracion:.1f} s"

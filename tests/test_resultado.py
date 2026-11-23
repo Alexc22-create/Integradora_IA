@@ -4,8 +4,12 @@ import pytest
 from integradora.busqueda.espacio import crear_espacio
 from integradora.busqueda.resultado import (
     COLUMNAS_POR_ALGORITMO,
+    MAX_PASOS_REGISTRADOS,
     NOTA_SIN_RUTA,
+    PREFIJO_ENTRADA_IGNORADA,
+    PREFIJO_TOPE_DE_PASOS,
     Paso,
+    RegistroDePasos,
     ResultadoBusqueda,
     costo_de_ruta,
     describir_estado,
@@ -44,6 +48,13 @@ def _paso(iteracion: int = 1, actual="A", **campos) -> Paso:
     )
     base.update(campos)
     return Paso(**base)
+
+
+def _registro(pasos=(), registrar=True) -> RegistroDePasos:
+    """Un registro de pasos que ya guarda ``pasos`` (sin pasar por el tope)."""
+    registro = RegistroDePasos(registrar)
+    registro.pasos.extend(pasos)
+    return registro
 
 
 def _resultado(pasos, algoritmo="BFS") -> ResultadoBusqueda:
@@ -478,7 +489,7 @@ def test_resultado_final_con_ruta():
         encontrada=True,
         padre=padre,
         orden_expansion=["A", "C", "F", "H"],
-        pasos=pasos,
+        registro=_registro(pasos),
         generados=6,
         notas=["nota propia"],
     )
@@ -507,7 +518,7 @@ def test_resultado_final_sin_ruta_anade_la_nota_sin_modificar_la_lista_recibida(
         encontrada=False,
         padre={"A": None, "B": "A"},
         orden_expansion=["A", "B"],
-        pasos=[],
+        registro=_registro(),
         generados=2,
         notas=notas,
     )
@@ -535,7 +546,7 @@ def test_resultado_final_no_comparte_la_lista_de_notas():
         encontrada=True,
         padre={"A": None},
         orden_expansion=["A"],
-        pasos=[],
+        registro=_registro(),
         generados=1,
         notas=notas,
     )
@@ -552,7 +563,7 @@ def test_resultado_final_en_laberinto():
         encontrada=True,
         padre={(0, 0): None, (0, 1): (0, 0), (1, 1): (0, 1)},
         orden_expansion=[(0, 0), (0, 1), (1, 1)],
-        pasos=[],
+        registro=_registro(),
         generados=3,
         notas=[],
     )
@@ -571,7 +582,7 @@ def test_resultado_final_interrumpida_no_afirma_que_no_haya_ruta():
         encontrada=False,
         padre={"A": None},
         orden_expansion=["A"],
-        pasos=[],
+        registro=_registro(),
         generados=1,
         notas=notas,
         interrumpida=True,
@@ -582,3 +593,205 @@ def test_resultado_final_interrumpida_no_afirma_que_no_haya_ruta():
     assert res.notas is not notas
     assert res.expansiones == 1 and res.generados == 1
 
+
+# --- tope de pasos registrados ---
+
+
+def _tope(monkeypatch, tope: int) -> None:
+    monkeypatch.setattr("integradora.busqueda.resultado.MAX_PASOS_REGISTRADOS", tope)
+
+
+def test_el_tope_de_pasos_registrados_es_2000():
+    assert MAX_PASOS_REGISTRADOS == 2000
+    assert PREFIJO_ENTRADA_IGNORADA == "Entrada ignorada"
+
+
+def test_registro_que_no_registra_nunca_esta_activo():
+    registro = RegistroDePasos(False)
+    assert registro.activo is False
+    registro.agregar(_paso(0))
+    registro.omitir()
+    assert registro.pasos == []
+    assert registro.omitidos == 0  # sin registro no hay nada "recortado" que avisar
+
+
+def test_registro_activo_hasta_llegar_al_tope(monkeypatch):
+    _tope(monkeypatch, 3)
+    registro = RegistroDePasos(True)
+    for i in range(3):
+        assert registro.activo is True
+        registro.agregar(_paso(i))
+    assert registro.activo is False
+    assert [paso.iteracion for paso in registro.pasos] == [0, 1, 2]
+    assert registro.omitidos == 0
+    registro.omitir()
+    registro.omitir()
+    assert registro.omitidos == 2
+    assert len(registro.pasos) == 3
+
+
+def test_agregar_pasado_el_tope_no_guarda_y_lo_cuenta(monkeypatch):
+    _tope(monkeypatch, 2)
+    registro = RegistroDePasos(True)
+    for i in range(5):
+        registro.agregar(_paso(i))
+    assert [paso.iteracion for paso in registro.pasos] == [0, 1]
+    assert registro.omitidos == 3
+
+
+def test_el_tope_se_lee_al_usarlo_no_al_crear_el_registro(monkeypatch):
+    registro = RegistroDePasos(True)
+    _tope(monkeypatch, 1)
+    registro.agregar(_paso(0))
+    assert registro.activo is False
+
+
+def test_registro_arranca_sin_pasos_ni_omitidos_y_cada_uno_tiene_su_lista():
+    uno, otro = RegistroDePasos(True), RegistroDePasos(True)
+    uno.agregar(_paso(0))
+    assert otro.pasos == [] and otro.omitidos == 0
+
+
+def _cierre(
+    registro, notas, *, encontrada=True, interrumpida=False, expansiones=5, algoritmo="X"
+):
+    """``resultado_final`` de una búsqueda ficticia con ``expansiones`` nodos expandidos."""
+    orden = ["A", "B", "C", "D", "E", "F", "G", "H"][:expansiones]
+    padre = {"A": None, "B": "A", "C": "A", "D": "B", "E": "B"}
+    return resultado_final(
+        algoritmo,
+        _espacio("grafo_costos.json"),
+        "A" if not encontrada else "B",
+        encontrada=encontrada,
+        padre=padre,
+        orden_expansion=orden,
+        registro=registro,
+        generados=7,
+        notas=notas,
+        interrumpida=interrumpida,
+    )
+
+
+def _registro_recortado(monkeypatch, tope=2, omitidos=3):
+    _tope(monkeypatch, tope)
+    registro = RegistroDePasos(True)
+    for i in range(tope):
+        registro.agregar(_paso(i))
+    for _ in range(omitidos):
+        registro.omitir()
+    return registro
+
+
+def test_la_nota_del_tope_dice_cuantos_pasos_se_guardaron_y_cuantas_expansiones_hubo(monkeypatch):
+    res = _cierre(_registro_recortado(monkeypatch), [])
+    assert res.notas == [
+        "Solo se registraron los primeros 2 pasos de 5; el algoritmo corrió completo."
+    ]
+    assert res.notas[0].startswith(PREFIJO_TOPE_DE_PASOS)
+    assert len(res.pasos) == 2
+    assert res.expansiones == 5  # el resultado no cambia
+
+
+def test_la_nota_del_tope_con_el_tope_real_usa_enteros_sin_separadores(monkeypatch):
+    registro = RegistroDePasos(True)
+    registro.pasos.extend(_paso(i) for i in range(MAX_PASOS_REGISTRADOS))
+    registro.omitir()
+    orden = [f"N{i}" for i in range(2500)]
+    res = resultado_final(
+        "X",
+        _espacio("grafo_costos.json"),
+        "A",
+        encontrada=True,
+        padre={"A": None},
+        orden_expansion=orden,
+        registro=registro,
+        generados=2500,
+        notas=[],
+    )
+    assert res.notas == [
+        "Solo se registraron los primeros 2000 pasos de 2500; el algoritmo corrió completo."
+    ]
+
+
+def test_la_nota_del_tope_va_despues_de_las_notas_propias_del_algoritmo(monkeypatch):
+    res = _cierre(_registro_recortado(monkeypatch), ["BFS minimiza pasos, no costo"])
+    assert res.notas[0] == "BFS minimiza pasos, no costo"
+    assert res.notas[1].startswith(PREFIJO_TOPE_DE_PASOS)
+    assert len(res.notas) == 2
+
+
+def test_la_nota_del_tope_va_antes_de_las_entradas_ignoradas_sin_reordenarlas(monkeypatch):
+    ignoradas = ["Entrada ignorada: E con costo 9", "Entrada ignorada: G con costo 9"]
+    res = _cierre(_registro_recortado(monkeypatch), ["nota propia", *ignoradas])
+    assert res.notas[0] == "nota propia"
+    assert res.notas[1].startswith(PREFIJO_TOPE_DE_PASOS)
+    assert res.notas[2:] == ignoradas
+
+    # Sin notas propias, la del tope abre la lista.
+    res = _cierre(_registro_recortado(monkeypatch), list(ignoradas))
+    assert res.notas[0].startswith(PREFIJO_TOPE_DE_PASOS)
+    assert res.notas[1:] == ignoradas
+
+
+def test_la_nota_del_tope_va_antes_de_la_de_ruta_inexistente(monkeypatch):
+    res = _cierre(_registro_recortado(monkeypatch), ["nota propia"], encontrada=False)
+    assert res.notas[0] == "nota propia"
+    assert res.notas[1].startswith(PREFIJO_TOPE_DE_PASOS)
+    assert res.notas[2] == NOTA_SIN_RUTA
+    assert len(res.notas) == 3
+
+    ignoradas = ["Entrada ignorada: E con costo 9"]
+    res = _cierre(_registro_recortado(monkeypatch), list(ignoradas), encontrada=False)
+    assert res.notas[0].startswith(PREFIJO_TOPE_DE_PASOS)
+    assert res.notas[1:] == [*ignoradas, NOTA_SIN_RUTA]
+
+
+def test_la_nota_del_tope_con_una_busqueda_interrumpida(monkeypatch):
+    ignoradas = ["Entrada ignorada: E con costo 9"]
+    corte = "UCS requiere costos no negativos: la arista A → B cuesta -1"
+    res = _cierre(
+        _registro_recortado(monkeypatch), [*ignoradas, corte], encontrada=False, interrumpida=True
+    )
+    assert res.notas[0].startswith(PREFIJO_TOPE_DE_PASOS)
+    assert res.notas[1:] == [*ignoradas, corte]
+
+
+def test_la_nota_del_tope_aparece_una_sola_vez(monkeypatch):
+    registro = _registro_recortado(monkeypatch, omitidos=40)
+    res = _cierre(registro, ["a", "Entrada ignorada: B con costo 1"])
+    assert sum(nota.startswith(PREFIJO_TOPE_DE_PASOS) for nota in res.notas) == 1
+
+
+def test_sin_pasos_omitidos_no_hay_nota_del_tope(monkeypatch):
+    # Justo en el tope (tantas expansiones como pasos guardados): no se recortó nada.
+    _tope(monkeypatch, 5)
+    registro = RegistroDePasos(True)
+    for i in range(5):
+        registro.agregar(_paso(i))
+    res = _cierre(registro, ["nota propia"])
+    assert res.notas == ["nota propia"]
+    assert len(res.pasos) == 5
+
+
+def test_sin_registrar_no_hay_nota_aunque_haya_muchas_expansiones(monkeypatch):
+    _tope(monkeypatch, 2)
+    registro = RegistroDePasos(False)
+    for _ in range(5):
+        registro.omitir()
+    res = _cierre(registro, ["nota propia"])
+    assert res.notas == ["nota propia"]
+    assert res.pasos == []
+
+
+def test_la_tabla_de_un_resultado_recortado_sigue_avisando_de_su_truncado(monkeypatch):
+    # ``pasos_a_dataframe`` compara contra los pasos guardados, no contra las expansiones.
+    _tope(monkeypatch, 4)
+    registro = RegistroDePasos(True)
+    for i in range(4):
+        registro.agregar(_paso(i))
+    registro.omitir()
+    res = _cierre(registro, [], algoritmo="BFS")
+    tabla, truncada = pasos_a_dataframe(res, _espacio("grafo_lista.json"), max_filas=3)
+    assert len(tabla) == 3 and truncada is True
+    tabla, truncada = pasos_a_dataframe(res, _espacio("grafo_lista.json"), max_filas=4)
+    assert len(tabla) == 4 and truncada is False

@@ -26,7 +26,12 @@ import streamlit as st
 
 from integradora.busqueda import ALGORITMOS
 from integradora.busqueda.espacio import EspacioBusqueda, crear_espacio
-from integradora.busqueda.resultado import ResultadoBusqueda, pasos_a_dataframe
+from integradora.busqueda.resultado import (
+    NOTA_SIN_RUTA,
+    PREFIJO_ENTRADA_IGNORADA,
+    ResultadoBusqueda,
+    pasos_a_dataframe,
+)
 from integradora.datos.cargador import (
     EXTENSIONES_ADMITIDAS,
     cargar_archivo,
@@ -53,6 +58,11 @@ NINGUNO = "(ninguno)"
 MAX_FILAS_TABLA = 500
 # El orden de expansión escrito en texto se acorta con más nodos que estos.
 MAX_NODOS_EN_ORDEN = 200
+# De las notas "Entrada ignorada" de UCS (una por cada nodo cuyo costo mejora, así que
+# crecen con la entrada) se muestran tantas; una línea cuenta el resto.
+MAX_ENTRADAS_IGNORADAS_VISIBLES = 5
+# Aviso de la rama sin ruta cuando el algoritmo no dejó la nota de que no existe.
+AVISO_SIN_RUTA = "No se encontró una ruta del inicio al objetivo."
 
 # Problemas sobre los que se busca (la optimización tiene su propio flujo).
 ProblemaDeBusqueda = ProblemaGrafo | ProblemaLaberinto
@@ -387,21 +397,41 @@ def ejecutar_algoritmos(
     return resultados
 
 
+def mostrar_notas(notas: list[str]) -> None:
+    """Las notas del algoritmo como avisos informativos, con las entradas ignoradas acotadas.
+
+    Las notas "Entrada ignorada" de UCS son una por cada nodo cuyo costo mejora, y su
+    número crece con la entrada: sin tope llenarían la pantalla de cajas. Se muestran
+    solo las primeras ``MAX_ENTRADAS_IGNORADAS_VISIBLES`` y una línea cuenta el resto.
+    Las demás notas (la de costos, la del tope de pasos, las de entradas inválidas) son
+    pocas: se muestran todas, primero y en su orden.
+    """
+    propias = [nota for nota in notas if not nota.startswith(PREFIJO_ENTRADA_IGNORADA)]
+    ignoradas = [nota for nota in notas if nota.startswith(PREFIJO_ENTRADA_IGNORADA)]
+    for nota in propias + ignoradas[:MAX_ENTRADAS_IGNORADAS_VISIBLES]:
+        st.info(markdown_seguro(nota))
+    resto = len(ignoradas) - MAX_ENTRADAS_IGNORADAS_VISIBLES
+    if resto > 0:
+        st.caption(f"… y {_plural(resto, 'entrada ignorada', 'entradas ignoradas')} más")
+
+
 def mostrar_ruta(res: ResultadoBusqueda, espacio: EspacioBusqueda) -> None:
     """La ruta (o el aviso de que no existe), sus cifras y las notas del algoritmo."""
+    notas = list(res.notas)
     if res.encontrada and res.ruta:
         ruta = " → ".join(markdown_seguro(espacio.nombre(estado)) for estado in res.ruta)
         st.success(f"Ruta: {ruta}")
     else:
-        for nota in res.notas or ["No se encontró una ruta del inicio al objetivo."]:
-            st.warning(markdown_seguro(nota))
+        # Esta rama tiene su propio aviso: la nota de que no existe ruta si el algoritmo la
+        # dejó, o uno genérico (búsqueda interrumpida, entrada inválida). Las demás notas
+        # van abajo, al mismo nivel que cuando hay ruta.
+        st.warning(markdown_seguro(NOTA_SIN_RUTA if NOTA_SIN_RUTA in notas else AVISO_SIN_RUTA))
+        notas = [nota for nota in notas if nota != NOTA_SIN_RUTA]
     cifras = [f"**Expansiones:** {res.expansiones}", f"**Generados:** {res.generados}"]
     if res.costo is not None:
         cifras.insert(0, f"**Costo:** {res.costo:g}")
     st.markdown(" · ".join(cifras))
-    if res.encontrada:
-        for nota in res.notas:
-            st.info(markdown_seguro(nota))
+    mostrar_notas(notas)
 
 
 def mostrar_orden(res: ResultadoBusqueda, espacio: EspacioBusqueda) -> None:

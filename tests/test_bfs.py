@@ -10,7 +10,7 @@ import pytest
 from integradora.busqueda import ALGORITMOS, Algoritmo
 from integradora.busqueda.bfs import bfs
 from integradora.busqueda.espacio import crear_espacio
-from integradora.busqueda.resultado import pasos_a_dataframe
+from integradora.busqueda.resultado import PREFIJO_TOPE_DE_PASOS, pasos_a_dataframe
 from integradora.datos.cargador import cargar_ejemplo
 from integradora.datos.modelos import ProblemaGrafo, ProblemaLaberinto
 from tests.referencia_clase import bfs_clase
@@ -307,3 +307,31 @@ def test_el_registro_ejecuta_el_algoritmo():
     res = algoritmo.funcion(_espacio("grafo_lista.json"), "A", "H", registrar=False)
     assert res.algoritmo == algoritmo.nombre
     assert res.ruta == ["A", "B", "E", "H"]
+
+
+def test_con_tope_la_nota_de_costos_sigue_primero_y_la_del_tope_va_despues(monkeypatch):
+    esp = _espacio("grafo_costos.json")
+    completo = bfs(esp, "A", "H")
+    monkeypatch.setattr("integradora.busqueda.resultado.MAX_PASOS_REGISTRADOS", 2)
+    res = bfs(esp, "A", "H")
+    assert res.notas == [
+        NOTA_COSTOS,
+        f"Solo se registraron los primeros 2 pasos de {completo.expansiones}; "
+        "el algoritmo corrió completo.",
+    ]
+    assert res.notas[1].startswith(PREFIJO_TOPE_DE_PASOS)
+    assert [paso.actual for paso in res.pasos] == completo.orden_expansion[:2]
+    assert res.ruta == completo.ruta == ["A", "B", "E", "H"]
+    assert res.costo == completo.costo == 14.0
+
+
+def test_con_tope_los_pasos_guardados_son_identicos_a_los_del_registro_completo(monkeypatch):
+    esp = _espacio("laberinto_notas.json")
+    completo = bfs(esp, (0, 0), (3, 3))
+    assert len(completo.pasos) > 5
+    monkeypatch.setattr("integradora.busqueda.resultado.MAX_PASOS_REGISTRADOS", 5)
+    res = bfs(esp, (0, 0), (3, 3))
+    assert res.pasos == completo.pasos[:5]
+    # Cada paso conserva lo que tenía: la frontera y los visitados de ese momento.
+    assert res.pasos[-1].visitados == completo.pasos[4].visitados
+    assert res.pasos[-1].frontera_despues == completo.pasos[4].frontera_despues
