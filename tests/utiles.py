@@ -15,6 +15,19 @@ def nota_objetivo_sin_h(objetivo: str) -> str:
     return f"El objetivo {objetivo} no tiene h declarada: se toma h = 0"
 
 
+def con_tope(monkeypatch, tope: int) -> None:
+    """Pone en ``tope`` el máximo de pasos registrados (los algoritmos lo leen al usarlo)."""
+    monkeypatch.setattr("integradora.busqueda.resultado.MAX_PASOS_REGISTRADOS", tope)
+
+
+def nota_del_tope(tope: int, expansiones: int) -> str:
+    """La nota que avisa de que solo se registraron ``tope`` pasos de ``expansiones``."""
+    return (
+        f"Solo se registraron los primeros {tope} pasos de {expansiones}; "
+        "el algoritmo corrió completo."
+    )
+
+
 def espacio_de_ejemplo(ejemplo: str) -> EspacioBusqueda:
     """Espacio de búsqueda del archivo ``ejemplos/<ejemplo>``."""
     return crear_espacio(cargar_ejemplo(ejemplo).problema)

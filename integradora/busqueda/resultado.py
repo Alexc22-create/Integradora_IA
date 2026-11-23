@@ -91,6 +91,21 @@ _COLUMNAS_GREEDY = [
     "Visitados",
 ]
 
+# Columnas de A* (diseño §6.3): las de BFS con g, h y f del nodo actual tras el nodo actual.
+# Sus dos fronteras son la cola de prioridad como pares ``(f, nodo)`` ordenados.
+_COLUMNAS_ASTAR = [
+    "Iteración",
+    "Frontera antes",
+    "Nodo actual",
+    "g",
+    "h",
+    "f",
+    "Vecinos",
+    "Agregados",
+    "Frontera después",
+    "Visitados",
+]
+
 # Columnas de la tabla de cada algoritmo, en orden. Cada tarea de algoritmo añade
 # la suya. Un nombre que está en ``_CAMPOS_PASO`` se lee del campo del ``Paso``;
 # cualquier otro nombre se lee de ``Paso.extra`` (con ese mismo nombre como clave, salvo
@@ -100,6 +115,7 @@ COLUMNAS_POR_ALGORITMO: dict[str, list[str]] = {
     "DFS": list(_COLUMNAS_BASE),
     "UCS": list(_COLUMNAS_UCS),
     "Greedy": list(_COLUMNAS_GREEDY),
+    "A*": list(_COLUMNAS_ASTAR),
 }
 
 # Columna de la tabla -> campo de ``Paso`` del que se lee.

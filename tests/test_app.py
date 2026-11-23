@@ -264,14 +264,14 @@ def test_opciones_de_algoritmos_filtra_por_heuristica(monkeypatch):
     opciones = modulo["opciones_de_algoritmos"]
 
     extendido = crear_espacio(cargar_ejemplo("grafo_extendido.json").problema)  # h hacia H
-    assert opciones(extendido, "H", False) == ["BFS", "DFS", "UCS", "Greedy", "Heur"]
+    assert opciones(extendido, "H", False) == ["BFS", "DFS", "UCS", "Greedy", "A*", "Heur"]
     assert opciones(extendido, "G", False) == ["BFS", "DFS", "UCS"]
     assert opciones(extendido, None, False) == ["BFS", "DFS", "UCS"]
     sin_h = crear_espacio(cargar_ejemplo("grafo_lista.json").problema)
     assert opciones(sin_h, "H", False) == ["BFS", "DFS", "UCS"]
     laberinto = crear_espacio(cargar_ejemplo("laberinto_notas.json").problema)
     # Manhattan siempre
-    assert opciones(laberinto, (3, 3), False) == ["BFS", "DFS", "UCS", "Greedy", "Heur"]
+    assert opciones(laberinto, (3, 3), False) == ["BFS", "DFS", "UCS", "Greedy", "A*", "Heur"]
 
 
 def test_opciones_de_algoritmos_excluye_los_que_exigen_costos_no_negativos(monkeypatch):
@@ -287,7 +287,7 @@ def test_opciones_de_algoritmos_excluye_los_que_exigen_costos_no_negativos(monke
     monkeypatch.setitem(modulo["ALGORITMOS"], "HeurNeg", Algoritmo("HeurNeg", bfs, True, True))
     extendido = crear_espacio(cargar_ejemplo("grafo_extendido.json").problema)  # h hacia H
     assert opciones(extendido, "H", False) == [
-        "BFS", "DFS", "UCS", "Greedy", "Neg", "Libre", "HeurNeg"
+        "BFS", "DFS", "UCS", "Greedy", "A*", "Neg", "Libre", "HeurNeg"
     ]
     assert opciones(extendido, "H", True) == ["BFS", "DFS", "Libre"]
     assert opciones(extendido, "G", True) == ["BFS", "DFS", "Libre"]
@@ -737,9 +737,9 @@ def test_las_opciones_de_algoritmos_siguen_al_objetivo(monkeypatch):
     at = nueva_app()
     elegir_archivo(at, "grafo_extendido.json")  # h declarada solo hacia H
     clave = "algoritmos::grafo_extendido.json"
-    assert at.multiselect(key=clave).options == ["BFS", "DFS", "UCS", "Greedy", "Heur"]
+    assert at.multiselect(key=clave).options == ["BFS", "DFS", "UCS", "Greedy", "A*", "Heur"]
     # por defecto, todas
-    assert at.multiselect(key=clave).value == ["BFS", "DFS", "UCS", "Greedy", "Heur"]
+    assert at.multiselect(key=clave).value == ["BFS", "DFS", "UCS", "Greedy", "A*", "Heur"]
 
     at.selectbox(key="objetivo::grafo_extendido.json").select("G").run()
     assert not at.exception
@@ -807,13 +807,13 @@ def test_greedy_se_ofrece_solo_con_h_hacia_el_objetivo_y_se_ejecuta():
     at = nueva_app()
     elegir_archivo(at, "grafo_extendido.json")  # h declarada solo hacia H; el objetivo es H
     clave = "algoritmos::grafo_extendido.json"
-    assert at.multiselect(key=clave).options == ["BFS", "DFS", "UCS", "Greedy"]
-    assert at.multiselect(key=clave).value == ["BFS", "DFS", "UCS", "Greedy"]
+    assert at.multiselect(key=clave).options == ["BFS", "DFS", "UCS", "Greedy", "A*"]
+    assert at.multiselect(key=clave).value == ["BFS", "DFS", "UCS", "Greedy", "A*"]
 
     ejecutar(at)
     assert not at.exception
     assert len(at.error) == 0
-    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS", "UCS", "Greedy"]
+    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS", "UCS", "Greedy", "A*"]
     greedy_tab = at.tabs[3]
     assert [exito.value for exito in greedy_tab.success] == [RUTA_A_H_DE_MENOR_COSTO]
     tabla = greedy_tab.dataframe[0].value
@@ -840,7 +840,7 @@ def test_greedy_corre_en_el_laberinto_de_clase():
     at = nueva_app()
     elegir_archivo(at, "laberinto_clase.json")
     clave = "algoritmos::laberinto_clase.json"
-    assert at.multiselect(key=clave).options == ["BFS", "DFS", "UCS", "Greedy"]  # Manhattan siempre
+    assert at.multiselect(key=clave).options == ["BFS", "DFS", "UCS", "Greedy", "A*"]  # Manhattan siempre
     ejecutar(at)
     assert not at.exception
     assert len(at.error) == 0
@@ -863,8 +863,9 @@ def test_un_grafo_con_costo_negativo_no_ofrece_greedy_aunque_tenga_h():
     opciones = cargar_app_sin_ejecutar()["opciones_de_algoritmos"]
     espacio = crear_espacio(carga.problema)
     assert espacio.tiene_heuristica("C")
-    # Sin la arista negativa Greedy se ofrecería: lo excluye el costo negativo, no la falta de h.
-    assert opciones(espacio, "C", False) == ["BFS", "DFS", "UCS", "Greedy"]
+    # Sin la arista negativa Greedy y A* se ofrecerían: los excluye el costo negativo, no la
+    # falta de h.
+    assert opciones(espacio, "C", False) == ["BFS", "DFS", "UCS", "Greedy", "A*"]
     assert opciones(espacio, "C", True) == ["BFS", "DFS"]
 
     at = nueva_app({"negativo_con_h.json": carga})
@@ -898,6 +899,95 @@ def test_greedy_con_h_parcial_muestra_la_nota_y_el_infinito_sin_errores():
     assert "Sin h declarada (se trata como infinita): B, C" in valores(at.info)
     tabla = at.dataframe[0].value  # pasó por Arrow al mostrarse
     assert tabla["h"].tolist() == ["2", "∞", "0"]
+
+
+def test_a_estrella_se_ofrece_solo_con_h_hacia_el_objetivo_y_se_ejecuta():
+    at = nueva_app()
+    elegir_archivo(at, "grafo_extendido.json")  # h declarada solo hacia H; el objetivo es H
+    clave = "algoritmos::grafo_extendido.json"
+    assert "A*" in at.multiselect(key=clave).options
+    assert "A*" in at.multiselect(key=clave).value
+
+    ejecutar(at)
+    assert not at.exception
+    assert len(at.error) == 0
+    assert [pestana.label for pestana in at.tabs][-1] == "A*"
+    astar_tab = at.tabs[4]
+    assert [exito.value for exito in astar_tab.success] == [RUTA_A_H_DE_MENOR_COSTO]
+    tabla = astar_tab.dataframe[0].value
+    assert list(tabla.columns) == [
+        "Iteración", "Frontera antes", "Nodo actual", "g", "h", "f", "Vecinos", "Agregados",
+        "Frontera después", "Visitados",
+    ]
+    assert tabla["g"].tolist() == [0.0, 5.0, 7.0, 9.0]
+    assert tabla["f"].tolist() == [8.0, 9.0, 9.0, 9.0]
+    assert tabla["Frontera después"].tolist()[0] == "[(9, C), (12, B)]"
+    cifras = valores(astar_tab.markdown)
+    assert "**Costo:** 9 · **Expansiones:** 4 · **Generados:** 6" in cifras
+    assert "**Orden de expansión:** A → C → F → H" in cifras
+
+    # Con otro objetivo (G) la h declarada no sirve: A* deja de ofrecerse (y de tener pestaña).
+    at.selectbox(key="objetivo::grafo_extendido.json").select("G").run()
+    assert not at.exception
+    assert "A*" not in at.multiselect(key=clave).options
+    assert "A*" not in at.multiselect(key=clave).value
+    ejecutar(at)
+    assert not at.exception
+    assert len(at.error) == 0
+    assert "A*" not in [pestana.label for pestana in at.tabs]
+
+
+def test_a_estrella_corre_en_el_laberinto_de_clase():
+    at = nueva_app()
+    elegir_archivo(at, "laberinto_clase.json")
+    assert "A*" in at.multiselect(key="algoritmos::laberinto_clase.json").options  # Manhattan
+    ejecutar(at)
+    assert not at.exception
+    assert len(at.error) == 0
+    astar_tab = at.tabs[4]
+    (ruta,) = [exito.value for exito in astar_tab.success]
+    assert ruta.startswith("Ruta: (0, 0) → ") and ruta.endswith(" → (9, 11)")
+    assert any(cifras.startswith("**Costo:** 26 · ") for cifras in valores(astar_tab.markdown))
+    assert list(astar_tab.dataframe[0].value.columns)[3:6] == ["g", "h", "f"]
+
+
+GRAFO_CON_REAPERTURA = (
+    '{"tipo": "grafo", "dirigido": true,'
+    ' "grafo": {"S": {"A": 4, "B": 1}, "A": {"G": 6}, "B": {"A": 1}, "G": {}},'
+    ' "heuristica": {"objetivo": "G", "valores": {"S": 5, "A": 0, "B": 7, "G": 0}}}'
+)
+
+
+def test_a_estrella_reabre_un_nodo_y_la_app_lo_muestra_en_la_nota_y_en_la_tabla():
+    at = nueva_app({"reapertura.json": cargar_texto(GRAFO_CON_REAPERTURA)})
+    elegir_archivo(at, "reapertura.json")
+    elegir_nodos(at, "reapertura.json", "S", "G")
+    at.multiselect(key="algoritmos::reapertura.json").set_value(["A*"]).run()
+    ejecutar(at)
+
+    assert not at.exception
+    assert len(at.error) == 0
+    assert valores(at.success) == ["Ruta: S → B → A → G"]
+    assert "Se reabrió 1 nodo: A" in valores(at.info)
+    assert "**Orden de expansión:** S → A → B → A → G" in valores(at.markdown)
+    tabla = at.dataframe[0].value  # pasó por Arrow al mostrarse
+    assert tabla["Nodo actual"].tolist() == ["S", "A", "B", "A", "G"]
+    assert tabla["Visitados"].tolist()[3] == "[S, A, B]"  # A no se repite en visitados
+
+
+def test_el_asterisco_de_a_estrella_se_escapa_en_los_mensajes_y_no_en_la_pestana(monkeypatch):
+    def roto(espacio, inicio, objetivo, registrar=True):
+        raise RuntimeError("falla de prueba")
+
+    monkeypatch.setitem(ALGORITMOS, "A*", Algoritmo("A*", roto, True, True))
+    at = nueva_app()
+    elegir_archivo(at, "grafo_extendido.json")
+    ejecutar(at)
+
+    assert not at.exception
+    assert [pestana.label for pestana in at.tabs][-1] == "A*"  # la etiqueta no lleva escape
+    (error,) = at.error
+    assert error.value == "No se pudo ejecutar A\\* con este archivo."
 
 
 def test_un_algoritmo_que_falla_no_oculta_a_los_demas(monkeypatch):
@@ -1077,10 +1167,15 @@ def test_cada_ejemplo_se_ejecuta_sin_errores(ejemplo):
         elegir_nodos(at, ejemplo, inicio, objetivo)
     ejecutar(at)
 
-    # Los que la app ofrece (todos marcados al principio): Greedy solo si hay h(n) hacia el
-    # objetivo, y un grafo con una arista negativa no ofrece UCS ni Greedy.
-    ofrecidos = algoritmos_ofrecidos(problema, extremos_validos(problema)[1])
+    # Los que la app ofrece (todos marcados al principio): Greedy y A* solo si hay h(n) hacia el
+    # objetivo, y un grafo con una arista negativa no ofrece UCS, Greedy ni A*.
+    objetivo = extremos_validos(problema)[1]
+    ofrecidos = algoritmos_ofrecidos(problema, objetivo)
+    con_negativos = isinstance(problema, ProblemaGrafo) and problema.tiene_costos_negativos
+    con_h = crear_espacio(problema).tiene_heuristica(objetivo)
     assert "BFS" in ofrecidos and "DFS" in ofrecidos
+    assert ("UCS" in ofrecidos) == (not con_negativos)
+    assert ("Greedy" in ofrecidos) == ("A*" in ofrecidos) == (con_h and not con_negativos)
     assert not at.exception
     assert len(at.error) == 0
     assert len(at.dataframe) == len(ofrecidos)
@@ -1107,13 +1202,14 @@ PARES_EJEMPLO_ALGORITMO = [
 ]
 
 
-def test_greedy_esta_entre_los_pares_serializados_con_arrow():
-    # Con h hacia el objetivo (grafo_extendido.json y los laberintos) Greedy sí se prueba;
-    # en los grafos sin h no se ofrece y por eso no entra.
-    assert ("grafo_extendido.json", "Greedy") in PARES_EJEMPLO_ALGORITMO
-    assert ("laberinto_clase.json", "Greedy") in PARES_EJEMPLO_ALGORITMO
-    assert ("laberinto_notas.json", "Greedy") in PARES_EJEMPLO_ALGORITMO
-    assert ("grafo_costos.json", "Greedy") not in PARES_EJEMPLO_ALGORITMO
+def test_los_algoritmos_con_h_estan_entre_los_pares_serializados_con_arrow():
+    # Con h hacia el objetivo (grafo_extendido.json y los laberintos) Greedy y A* sí se prueban;
+    # en los grafos sin h no se ofrecen y por eso no entran.
+    for algoritmo in ("Greedy", "A*"):
+        assert ("grafo_extendido.json", algoritmo) in PARES_EJEMPLO_ALGORITMO
+        assert ("laberinto_clase.json", algoritmo) in PARES_EJEMPLO_ALGORITMO
+        assert ("laberinto_notas.json", algoritmo) in PARES_EJEMPLO_ALGORITMO
+        assert ("grafo_costos.json", algoritmo) not in PARES_EJEMPLO_ALGORITMO
     assert all(
         (ejemplo, algoritmo) in PARES_EJEMPLO_ALGORITMO
         for ejemplo in EJEMPLOS_DE_BUSQUEDA

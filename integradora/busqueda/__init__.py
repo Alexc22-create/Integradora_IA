@@ -10,6 +10,7 @@ este paquete, para no crear ciclos de importación.
 from dataclasses import dataclass
 from typing import Callable
 
+from integradora.busqueda.astar import a_estrella
 from integradora.busqueda.bfs import bfs
 from integradora.busqueda.dfs import dfs
 from integradora.busqueda.greedy import greedy
@@ -38,4 +39,5 @@ ALGORITMOS: dict[str, Algoritmo] = {
     "DFS": Algoritmo("DFS", dfs, False),
     "UCS": Algoritmo("UCS", ucs, False, True),
     "Greedy": Algoritmo("Greedy", greedy, True, True),
+    "A*": Algoritmo("A*", a_estrella, True, True),
 }

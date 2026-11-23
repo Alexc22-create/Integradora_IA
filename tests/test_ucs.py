@@ -26,6 +26,7 @@ from integradora.datos.cargador import cargar_ejemplo
 from tests.referencia_clase import ucs_clase
 from tests.utiles import (
     con_limite,
+    con_tope,
     espacio_de_ejemplo,
     espacio_grafo,
     espacio_grafo_con_costos,
@@ -583,10 +584,6 @@ def test_cadena_de_2000_nodos_con_registro_completo():
 # --- tope de pasos registrados ---
 
 
-def _con_tope(monkeypatch, tope: int) -> None:
-    monkeypatch.setattr("integradora.busqueda.resultado.MAX_PASOS_REGISTRADOS", tope)
-
-
 def test_el_prefijo_de_las_entradas_ignoradas_es_el_de_las_notas():
     res = ucs(espacio_de_ejemplo("grafo_costos.json"), "A", "H")
     assert PREFIJO_ENTRADA_IGNORADA == "Entrada ignorada"
@@ -599,7 +596,7 @@ def test_con_tope_la_nota_del_tope_va_antes_de_las_entradas_ignoradas_sin_reorde
     esp = espacio_de_ejemplo("grafo_costos.json")
     completo = ucs(esp, "A", "H")
     assert completo.notas == ["Entrada ignorada: E con costo 9", "Entrada ignorada: G con costo 9"]
-    _con_tope(monkeypatch, 3)
+    con_tope(monkeypatch, 3)
     res = ucs(esp, "A", "H")
     assert res.notas == [
         f"Solo se registraron los primeros 3 pasos de {completo.expansiones}; "
@@ -616,7 +613,7 @@ def test_con_tope_la_nota_del_tope_va_antes_de_las_entradas_ignoradas_sin_reorde
 
 def test_con_tope_sin_ruta_el_orden_es_tope_ignoradas_sin_ruta(monkeypatch):
     esp = espacio_grafo_con_costos({"A": {"B": 5, "C": 1}, "C": {"B": 1}, "B": {}, "Z": {}})
-    _con_tope(monkeypatch, 2)
+    con_tope(monkeypatch, 2)
     res = ucs(esp, "A", "Z")
     assert res.notas == [
         "Solo se registraron los primeros 2 pasos de 3; el algoritmo corrió completo.",
@@ -639,7 +636,7 @@ def test_con_tope_una_arista_negativa_corta_y_conserva_las_notas_en_orden(monkey
         NOTA_NEGATIVO.format(origen="D", destino="E", costo=-1),
     ]
     assert completo.encontrada is False and NOTA_SIN_RUTA not in completo.notas
-    _con_tope(monkeypatch, 1)
+    con_tope(monkeypatch, 1)
     res = ucs(esp, "A", "E")
     assert res.notas[0] == (
         "Solo se registraron los primeros 1 pasos de 3; el algoritmo corrió completo."
@@ -658,7 +655,7 @@ def test_con_tope_y_corte_sin_entradas_ignoradas_la_nota_del_tope_va_al_final(mo
     )
     completo = ucs(esp, "A", "E")
     assert completo.notas == [NOTA_NEGATIVO.format(origen="D", destino="E", costo=-1)]
-    _con_tope(monkeypatch, 1)
+    con_tope(monkeypatch, 1)
     res = ucs(esp, "A", "E")
     assert res.notas == [
         *completo.notas,
@@ -670,7 +667,7 @@ def test_con_tope_y_corte_sin_entradas_ignoradas_la_nota_del_tope_va_al_final(mo
 def test_con_tope_justo_en_el_limite_no_hay_nota(monkeypatch):
     esp = espacio_de_ejemplo("grafo_costos.json")
     completo = ucs(esp, "A", "H")
-    _con_tope(monkeypatch, completo.expansiones)
+    con_tope(monkeypatch, completo.expansiones)
     assert ucs(esp, "A", "H") == completo
 
 
@@ -685,7 +682,7 @@ def test_con_tope_no_se_arman_las_copias_de_los_pasos_omitidos(monkeypatch):
         original(self, *args, **kwargs)
 
     monkeypatch.setattr(Paso, "__init__", contando)
-    _con_tope(monkeypatch, 3)
+    con_tope(monkeypatch, 3)
     esp = espacio_laberinto([[0] * 6 for _ in range(6)])
     res = ucs(esp, (0, 0), (5, 5))
     assert res.expansiones > 3

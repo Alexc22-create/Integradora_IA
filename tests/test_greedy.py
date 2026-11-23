@@ -33,10 +33,12 @@ from integradora.datos.cargador import cargar_ejemplo
 from tests.utiles import (
     PREFIJO_SIN_H,
     con_limite,
+    con_tope,
     espacio_de_ejemplo,
     espacio_grafo,
     espacio_grafo_con_heuristica,
     espacio_laberinto,
+    nota_del_tope,
     nota_objetivo_sin_h,
 )
 
@@ -71,17 +73,6 @@ def _con_repetida(**quitar_h: object):
 
 def _ignoradas(res) -> list[str]:
     return [nota for nota in res.notas if nota.startswith(PREFIJO_ENTRADA_IGNORADA)]
-
-
-def _nota_del_tope(tope: int, expansiones: int) -> str:
-    return (
-        f"Solo se registraron los primeros {tope} pasos de {expansiones}; "
-        "el algoritmo corrió completo."
-    )
-
-
-def _con_tope(monkeypatch, tope: int) -> None:
-    monkeypatch.setattr("integradora.busqueda.resultado.MAX_PASOS_REGISTRADOS", tope)
 
 
 # --- grafo de clase (grafo_extendido.json, A → H) ---
@@ -427,11 +418,11 @@ def test_orden_de_las_notas_sin_h_tope_ignoradas_y_sin_ruta(monkeypatch):
     ]
     assert completo.orden_expansion == ["A", "B", "C", "D", "E"]
 
-    _con_tope(monkeypatch, 2)
+    con_tope(monkeypatch, 2)
     res = greedy(esp, "A", "Z")
     assert res.notas == [
         PREFIJO_SIN_H + "E",
-        _nota_del_tope(2, 5),
+        nota_del_tope(2, 5),
         "Entrada ignorada: D con h 5 (desde C)",
         NOTA_SIN_RUTA,
     ]
@@ -454,21 +445,21 @@ def test_orden_de_las_notas_con_el_objetivo_sin_h_al_principio(monkeypatch):
         "Entrada ignorada: D con h 5 (desde C)",
     ]
 
-    _con_tope(monkeypatch, 2)
+    con_tope(monkeypatch, 2)
     res = greedy(esp, "A", "Z")
     assert res.notas == [
         NOTA_OBJETIVO_SIN_H,
         PREFIJO_SIN_H + "Q",
-        _nota_del_tope(2, 6),
+        nota_del_tope(2, 6),
         "Entrada ignorada: D con h 5 (desde C)",
     ]
 
 
 def test_con_tope_y_sin_entradas_ignoradas_la_nota_del_tope_va_despues_de_la_de_h(monkeypatch):
-    _con_tope(monkeypatch, 1)
+    con_tope(monkeypatch, 1)
     res = greedy(_grafo_parcial(2), "A", "Z")
     assert res.encontrada is True
-    assert res.notas == [PREFIJO_SIN_H + "N1, N2", _nota_del_tope(1, 3)]
+    assert res.notas == [PREFIJO_SIN_H + "N1, N2", nota_del_tope(1, 3)]
 
 
 # --- sin ruta ---
@@ -687,11 +678,11 @@ def test_propiedad_completa_y_con_rutas_validas():
 def test_con_tope_solo_cambian_los_pasos_y_una_nota(monkeypatch):
     esp = espacio_de_ejemplo("grafo_extendido.json")
     completo = greedy(esp, "A", "H")
-    _con_tope(monkeypatch, 2)
+    con_tope(monkeypatch, 2)
     res = greedy(esp, "A", "H")
     assert res.pasos == completo.pasos[:2]
     assert [paso.iteracion for paso in res.pasos] == [0, 1]
-    assert res.notas == [_nota_del_tope(2, 4)]
+    assert res.notas == [nota_del_tope(2, 4)]
     assert dataclasses.replace(res, pasos=completo.pasos, notas=completo.notas) == completo
     assert res.expansiones == 4 and res.generados == 6
 
@@ -699,10 +690,10 @@ def test_con_tope_solo_cambian_los_pasos_y_una_nota(monkeypatch):
 def test_con_tope_las_entradas_ignoradas_siguen_sin_ser_pasos(monkeypatch):
     esp = _con_repetida()
     completo = greedy(esp, "A", "Z")
-    _con_tope(monkeypatch, 3)
+    con_tope(monkeypatch, 3)
     res = greedy(esp, "A", "Z")
     assert res.pasos == completo.pasos[:3]
-    assert res.notas == [_nota_del_tope(3, 5), *_ignoradas(completo), NOTA_SIN_RUTA]
+    assert res.notas == [nota_del_tope(3, 5), *_ignoradas(completo), NOTA_SIN_RUTA]
     assert dataclasses.replace(res, pasos=completo.pasos, notas=completo.notas) == completo
 
 
@@ -714,7 +705,7 @@ def test_sin_registrar_solo_omite_los_pasos_pero_conserva_las_notas(monkeypatch)
     assert sin_pasos.notas == con_pasos.notas
     assert dataclasses.replace(con_pasos, pasos=[]) == sin_pasos
     # Con el tope puesto tampoco hay nota del tope si no se piden los pasos.
-    _con_tope(monkeypatch, 1)
+    con_tope(monkeypatch, 1)
     assert greedy(esp, "A", "Z", registrar=False) == sin_pasos
 
 
@@ -736,7 +727,7 @@ def test_con_tope_no_se_arma_ningun_paso_ni_copia_de_mas(monkeypatch):
 
     monkeypatch.setattr(Paso, "__init__", contando)
     monkeypatch.setattr(MODULO_GREEDY, "sorted", sorted_contado, raising=False)
-    _con_tope(monkeypatch, 3)
+    con_tope(monkeypatch, 3)
     esp = espacio_laberinto([[0] * 6 for _ in range(6)])
     res = greedy(esp, (0, 0), (5, 5))
     assert res.expansiones > 3
@@ -856,7 +847,7 @@ def test_registro_de_greedy():
     assert ALGORITMOS["Greedy"].requiere_heuristica is True
     # Con una arista negativa la interfaz lo excluye (diseño §5.4 y regla R06).
     assert ALGORITMOS["Greedy"].requiere_costos_no_negativos is True
-    assert list(ALGORITMOS) == ["BFS", "DFS", "UCS", "Greedy"]
+    assert list(ALGORITMOS)[:4] == ["BFS", "DFS", "UCS", "Greedy"]  # A* viene después
 
 
 def test_el_registro_ejecuta_el_algoritmo():
