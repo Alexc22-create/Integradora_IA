@@ -1,6 +1,8 @@
 """Ayudas comunes de las pruebas de los algoritmos de búsqueda."""
+import random
 import signal
 from contextlib import contextmanager
+from typing import Literal
 
 from integradora.busqueda.espacio import EspacioBusqueda, crear_espacio
 from integradora.datos.cargador import cargar_ejemplo
@@ -68,6 +70,30 @@ def espacio_laberinto(matriz: list[list[int]]) -> EspacioBusqueda:
     return crear_espacio(ProblemaLaberinto(matriz=matriz))
 
 
+def problema_grafo(
+    adyacencia: dict[str, list[str] | dict[str, float]],
+    *,
+    dirigido: bool = True,
+    heuristica: Heuristica | None = None,
+    tipo: Literal["arbol", "grafo"] = "grafo",
+) -> ProblemaGrafo:
+    """Problema de un grafo con costos, a partir de ``adyacencia`` y, si se da, su ``heuristica``.
+
+    ``adyacencia`` da, por nodo, un diccionario ``{destino: costo}`` o una lista de
+    destinos (costo 1). No valida nada: sirve también para construir a propósito costos
+    negativos o una heurística incompleta. Con ``dirigido=False`` solo cambia la bandera
+    del problema; la adyacencia se usa tal cual, así que las aristas de ida y vuelta hay
+    que darlas completas.
+    """
+    return ProblemaGrafo(
+        adyacencia={origen: _con_costos(destinos) for origen, destinos in adyacencia.items()},
+        dirigido=dirigido,
+        ponderado=True,
+        tipo=tipo,
+        heuristica=heuristica,
+    )
+
+
 def espacio_grafo_con_heuristica(
     adyacencia: dict[str, list[str] | dict[str, float]],
     objetivo: str,
@@ -77,22 +103,41 @@ def espacio_grafo_con_heuristica(
 ) -> EspacioBusqueda:
     """Espacio de un grafo con la heurística ``valores`` hacia ``objetivo``.
 
-    ``adyacencia`` da, por nodo, un diccionario ``{destino: costo}`` o una lista de
-    destinos (costo 1). ``valores`` puede omitir nodos: un nodo sin valor no tiene h
-    declarada. No valida nada: sirve también para construir a propósito costos negativos.
-    Con ``dirigido=False`` solo cambia la bandera del problema; el espacio usa la
-    adyacencia tal cual, así que las aristas de ida y vuelta hay que darlas completas.
+    ``valores`` puede omitir nodos: un nodo sin valor no tiene h declarada. El resto
+    (``adyacencia``, ``dirigido``, sin validar) es como en ``problema_grafo``.
     """
-    problema = ProblemaGrafo(
-        adyacencia={origen: _con_costos(destinos) for origen, destinos in adyacencia.items()},
-        dirigido=dirigido,
-        ponderado=True,
-        tipo="grafo",
-        heuristica=Heuristica(
-            objetivo=objetivo, valores={nodo: float(valor) for nodo, valor in valores.items()}
-        ),
+    heuristica = Heuristica(
+        objetivo=objetivo, valores={nodo: float(valor) for nodo, valor in valores.items()}
     )
-    return crear_espacio(problema)
+    return crear_espacio(problema_grafo(adyacencia, dirigido=dirigido, heuristica=heuristica))
+
+
+def adyacencia_aleatoria(
+    semilla: int, n_nodos: int, n_aristas: int, *, dirigido: bool = True
+) -> dict[str, dict[str, float]]:
+    """Grafo de nodos ``N0``, ``N1``... con ``n_aristas`` aristas distintas, sin lazos.
+
+    Los costos son enteros de 0 a 9 (como ``float``). Con ``dirigido=False`` cada arista
+    se guarda en los dos sentidos con el mismo costo, y ``n_aristas`` cuenta aristas, no
+    entradas. Lanza ``ValueError`` si no caben tantas aristas.
+    """
+    maximo = n_nodos * (n_nodos - 1) // (1 if dirigido else 2)
+    if n_aristas > maximo:
+        raise ValueError(f"{n_nodos} nodos admiten a lo sumo {maximo} aristas, no {n_aristas}.")
+    azar = random.Random(semilla)
+    adyacencia: dict[str, dict[str, float]] = {f"N{i}": {} for i in range(n_nodos)}
+    nodos = list(adyacencia)
+    aristas = 0
+    while aristas < n_aristas:
+        origen, destino = azar.sample(nodos, 2)
+        if destino in adyacencia[origen] or (not dirigido and origen in adyacencia[destino]):
+            continue
+        costo = float(azar.randint(0, 9))
+        adyacencia[origen][destino] = costo
+        if not dirigido:
+            adyacencia[destino][origen] = costo
+        aristas += 1
+    return adyacencia
 
 
 def _con_costos(destinos: list[str] | dict[str, float]) -> dict[str, float]:
