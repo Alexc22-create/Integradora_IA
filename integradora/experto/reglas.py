@@ -197,9 +197,9 @@ REGLAS: list[Regla] = [
         "hay costos negativos",
         lambda h: h.get("costos_no_negativos") is False,
         Efecto(excluidos=("UCS", "Greedy", "A*")),
-        "Hay costos negativos: UCS (Dijkstra) y A* exigen costos ≥ 0. Greedy no lo exige, "
-        "pero también se excluye porque con costos negativos no se puede comprobar que h(n) "
-        "sea admisible.",
+        "Hay costos negativos: UCS (Dijkstra) y A* exigen costos ≥ 0. Greedy no lo exige y "
+        "termina igual, pero la aplicación también lo excluye con costos negativos por "
+        "decisión de diseño.",
     ),
     Regla(
         "R07",

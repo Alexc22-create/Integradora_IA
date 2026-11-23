@@ -401,7 +401,8 @@ def opciones_de_algoritmos(
 ) -> list[str]:
     """Algoritmos del registro que se pueden ejecutar: los que no necesitan h(n) y los que sí
     cuando el espacio la tiene para ``objetivo``; con ``costos_negativos`` se quitan además
-    los que solo son correctos con costos no negativos (UCS, Greedy y A*)."""
+    los que se excluyen con costos negativos (UCS y A*, que lo exigen, y Greedy, por
+    decisión de diseño)."""
     return [
         nombre
         for nombre, algoritmo in ALGORITMOS.items()

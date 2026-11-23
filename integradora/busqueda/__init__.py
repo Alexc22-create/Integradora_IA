@@ -24,8 +24,10 @@ class Algoritmo:
 
     ``requiere_heuristica`` indica si necesita h(n) (Greedy y A*) y, por tanto,
     solo se puede ejecutar si el espacio la tiene para el objetivo.
-    ``requiere_costos_no_negativos`` indica si solo es correcto sin aristas de costo
-    negativo (UCS, Greedy y A*): la interfaz no lo ofrece en un grafo que las tiene.
+    ``requiere_costos_no_negativos`` indica si la interfaz deja de ofrecer el algoritmo en
+    un grafo con aristas de costo negativo (UCS, Greedy y A*). UCS y A* solo son correctos
+    sin ellas; Greedy no las exige (no usa los costos para buscar y termina igual), pero se
+    excluye también por decisión de diseño (regla R06).
     """
 
     nombre: str
