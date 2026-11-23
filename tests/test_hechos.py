@@ -7,7 +7,7 @@ from integradora.busqueda.espacio import crear_espacio
 from integradora.datos.cargador import cargar_ejemplo, listar_ejemplos
 from integradora.datos.modelos import Heuristica
 from integradora.experto.hechos import OPCIONES_META, analizar
-from tests.utiles import adyacencia_aleatoria, con_limite, problema_grafo
+from tests.utiles import adyacencia_aleatoria, con_limite, objetivos_validos, problema_grafo
 
 CLAVES = [
     "tipo",
@@ -136,11 +136,7 @@ def test_hechos_costos_negativos():
 
 def _objetivos_posibles(problema) -> list:
     """Sin objetivo, cada estado del problema y algo que no es un estado."""
-    try:
-        estados = crear_espacio(problema).estados()
-    except TypeError:  # una optimización no tiene estados
-        estados = []
-    return [None, *estados, "no_es_un_nodo", (999, 999)]
+    return [*objetivos_validos(problema), "no_es_un_nodo", (999, 999)]
 
 
 @pytest.mark.parametrize("ejemplo", EJEMPLOS)

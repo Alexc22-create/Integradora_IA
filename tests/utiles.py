@@ -6,7 +6,7 @@ from typing import Literal
 
 from integradora.busqueda.espacio import EspacioBusqueda, crear_espacio
 from integradora.datos.cargador import cargar_ejemplo
-from integradora.datos.modelos import Heuristica, ProblemaGrafo, ProblemaLaberinto
+from integradora.datos.modelos import Heuristica, Problema, ProblemaGrafo, ProblemaLaberinto
 
 # Texto de las notas de Greedy y A* sobre la h de los nodos que no la declaran.
 PREFIJO_SIN_H = "Sin h declarada (se trata como infinita): "
@@ -28,6 +28,15 @@ def nota_del_tope(tope: int, expansiones: int) -> str:
         f"Solo se registraron los primeros {tope} pasos de {expansiones}; "
         "el algoritmo corrió completo."
     )
+
+
+def objetivos_validos(problema: Problema) -> list:
+    """Sin objetivo (``None``) y cada estado del problema; una optimización solo tiene ``None``."""
+    try:
+        estados = crear_espacio(problema).estados()
+    except TypeError:  # una optimización no tiene estados
+        estados = []
+    return [None, *estados]
 
 
 def espacio_de_ejemplo(ejemplo: str) -> EspacioBusqueda:
