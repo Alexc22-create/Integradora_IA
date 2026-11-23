@@ -181,7 +181,7 @@ REGLAS: list[Regla] = [
         "el problema no tiene costos (no es ponderado)",
         lambda h: h.get("ponderado") is False,
         Efecto(hechos={"costo_uniforme": True}),
-        "Sin costos en las aristas, cada movimiento cuesta lo mismo: 1.",
+        "Sin costos, cada paso cuesta lo mismo: 1.",
     ),
     Regla(
         "R05",
@@ -197,8 +197,9 @@ REGLAS: list[Regla] = [
         "hay costos negativos",
         lambda h: h.get("costos_no_negativos") is False,
         Efecto(excluidos=("UCS", "Greedy", "A*")),
-        "Hay costos negativos, y Dijkstra (UCS) y A* exigen costos ≥ 0; Greedy tampoco se "
-        "usa con ellos.",
+        "Hay costos negativos: UCS (Dijkstra) y A* exigen costos ≥ 0. Greedy no lo exige, "
+        "pero también se excluye porque con costos negativos no se puede comprobar que h(n) "
+        "sea admisible.",
     ),
     Regla(
         "R07",
@@ -206,7 +207,7 @@ REGLAS: list[Regla] = [
         "hay una heurística h(n) para el objetivo elegido y los costos no son negativos",
         _heuristica_aplicable,
         Efecto(compatibles=("Greedy", "A*")),
-        "Greedy y A* pueden usar la h(n) del archivo: está definida para este objetivo y "
+        "Greedy y A* pueden usar la h(n) disponible: está definida para este objetivo y "
         "los costos no son negativos.",
     ),
     Regla(

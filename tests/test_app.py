@@ -26,6 +26,8 @@ from integradora.busqueda.resultado import (
     pasos_a_dataframe,
 )
 from integradora.busqueda.ucs import ucs
+from integradora.comparativa.explicacion import explicar
+from integradora.comparativa.tabla import COLUMNAS
 from integradora.datos.cargador import cargar_ejemplo, cargar_texto, listar_ejemplos
 from integradora.datos.modelos import (
     Incidencia,
@@ -34,6 +36,9 @@ from integradora.datos.modelos import (
     ProblemaOptimizacion,
     ResultadoCarga,
 )
+from integradora.experto.hechos import OPCIONES_META, analizar
+from integradora.experto.motor import PRIORIDADES
+from integradora.experto.reglas import REGLAS, describir_efecto
 from tests.utiles import EJEMPLOS_DE_BUSQUEDA, extremos_validos
 
 RUTA_APP = Path(__file__).resolve().parents[1] / "app.py"
@@ -113,6 +118,130 @@ def desescapar(texto: str) -> str:
     return re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", texto)
 
 
+# --- el flujo del sistema experto: preguntas, recomendación y resultados ---
+
+PESTANA_COMPARATIVA = "Comparativa"
+
+
+def roto(espacio, inicio, objetivo, registrar=True):
+    """Un algoritmo que siempre falla, para registrarlo en lugar de uno que sí se ofrece."""
+    raise RuntimeError("falla de prueba")
+
+
+def abrir(
+    archivo: str,
+    inicio: str | None = None,
+    objetivo: str | None = None,
+    archivos: dict[str, ResultadoCarga] | None = None,
+) -> AppTest:
+    """App con ``archivo`` elegido y, si se dan, su inicio y su objetivo."""
+    at = nueva_app(archivos)
+    elegir_archivo(at, archivo)
+    if inicio is not None:
+        elegir_nodos(at, archivo, inicio, objetivo)
+    return at
+
+
+def responder(
+    at: AppTest,
+    archivo: str,
+    *,
+    meta: str | None = None,
+    prioridad: str | None = None,
+    usar_heuristica: bool | None = None,
+) -> AppTest:
+    """Contesta las preguntas (los valores son los códigos del motor) y recarga una sola vez."""
+    if meta is not None:
+        at.radio(key=f"meta::{archivo}").set_value(meta)
+    if prioridad is not None:
+        at.radio(key=f"prioridad::{archivo}").set_value(prioridad)
+    if usar_heuristica is not None:
+        at.checkbox(key=f"usar_heuristica::{archivo}").set_value(usar_heuristica)
+    return at.run()
+
+
+def elegir_solo(at: AppTest, archivo: str, algoritmos: list[str]) -> AppTest:
+    at.multiselect(key=f"algoritmos::{archivo}").set_value(algoritmos)
+    return at.run()
+
+
+def elegir_todos(at: AppTest, archivo: str) -> AppTest:
+    """Marca todos los algoritmos que ofrece la lista (por defecto solo van los recomendados)."""
+    return elegir_solo(at, archivo, list(at.multiselect(key=f"algoritmos::{archivo}").options))
+
+
+def algoritmos_marcados(at: AppTest, archivo: str) -> list[str]:
+    return list(at.multiselect(key=f"algoritmos::{archivo}").value)
+
+
+def tablas_de_pasos(at: AppTest) -> list:
+    """Las tablas de iteraciones de los algoritmos, sin la tabla de la comparativa."""
+    return [tabla for tabla in at.dataframe if "Algoritmo" not in tabla.value.columns]
+
+
+def pestana(at: AppTest, etiqueta: str):
+    (encontrada,) = [tab for tab in at.tabs if tab.label == etiqueta]
+    return encontrada
+
+
+def etiquetas_de_pestanas(at: AppTest) -> list[str]:
+    return [tab.label for tab in at.tabs]
+
+
+def texto_del_grupo(at: AppTest, titulo: str) -> str | None:
+    """El markdown de un grupo de la recomendación ("Recomendados", "Compatibles"...)."""
+    for elemento in at.markdown:
+        if elemento.value.startswith(f"**{titulo}**"):
+            return elemento.value
+    return None
+
+
+def excluidos_mostrados(at: AppTest) -> dict[str, str]:
+    """``{algoritmo: razón}`` del grupo "Excluidos", tal como se ve (sin los escapes)."""
+    texto = texto_del_grupo(at, "Excluidos")
+    if texto is None:
+        return {}
+    lineas = [linea[2:] for linea in texto.splitlines() if linea.startswith("- ")]
+    pares = [linea.split(": ", 1) for linea in lineas]
+    return {desescapar(nombre): desescapar(razon) for nombre, razon in pares}
+
+
+def nombres_del_grupo(at: AppTest, titulo: str) -> list[str]:
+    """Los algoritmos de un grupo de la recomendación, en el orden en que se muestran."""
+    texto = texto_del_grupo(at, titulo)
+    if texto is None:
+        return []
+    return [desescapar(linea[2:]) for linea in texto.splitlines() if linea.startswith("- ")]
+
+
+def orden_de_la_pantalla(at: AppTest) -> list[str]:
+    """Los bloques del flujo (``tipo:clave`` o ``subheader:texto``), en el orden de la pantalla.
+
+    Recorre el árbol en profundidad, así que lo que está dentro de un contenedor, de una
+    columna o de un expander queda en su sitio.
+    """
+    def recorrer(bloque) -> list[str]:
+        marcas = []
+        for hijo in bloque.children.values():
+            tipo = getattr(hijo, "type", None)
+            if tipo == "subheader":
+                marcas.append(f"subheader:{hijo.value}")
+            elif tipo in ("selectbox", "number_input", "checkbox", "radio", "multiselect"):
+                marcas.append(f"{tipo}:{hijo.key}")
+            elif tipo == "button":
+                marcas.append(f"button:{hijo.label}")
+            marcas.extend(recorrer(hijo) if hasattr(hijo, "children") else [])
+        return marcas
+
+    return recorrer(at.main)
+
+
+def reglas_mostradas(at: AppTest) -> list[str]:
+    """El markdown de cada regla del expander "Reglas activadas" (sin los escapes)."""
+    (expansor,) = [e for e in at.expander if e.label == "Reglas activadas"]
+    return [desescapar(elemento.value) for elemento in expansor.markdown]
+
+
 # ---------------------------------------------------------------------------
 # Las cuatro pruebas del brief
 # ---------------------------------------------------------------------------
@@ -121,21 +250,23 @@ def test_ejemplo_grafo_ejecuta_bfs_y_dfs():
     at = nueva_app()
     elegir_archivo(at, "grafo_lista.json")
     elegir_nodos(at, "grafo_lista.json", "A", "H")
+    elegir_todos(at, "grafo_lista.json")  # por defecto solo va el recomendado (BFS)
     ejecutar(at)
 
     assert not at.exception
     assert len(at.error) == 0
     assert RUTA_A_H in [exito.value for exito in at.success]
     assert len(at.dataframe) >= 2
-    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS", "UCS"]
+    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS", "UCS", PESTANA_COMPARATIVA]
 
 
 def test_cambio_de_archivo_no_arrastra_estado():
     at = nueva_app()
     elegir_archivo(at, "grafo_lista.json")
     elegir_nodos(at, "grafo_lista.json", "A", "H")
+    elegir_todos(at, "grafo_lista.json")
     ejecutar(at)
-    assert len(at.dataframe) == 3
+    assert len(tablas_de_pasos(at)) == 3
 
     elegir_archivo(at, "laberinto_clase.json")
     assert not at.exception
@@ -380,11 +511,14 @@ def test_laberinto_sin_inicio_ni_objetivo_usa_las_esquinas():
     assert valores == {"inicio_fila": 0, "inicio_col": 0, "objetivo_fila": 3, "objetivo_col": 3}
     assert len(at.error) == 0
 
+    assert at.multiselect(key="algoritmos::laberinto_notas.json").options == list(ALGORITMOS)
+    elegir_todos(at, "laberinto_notas.json")
     ejecutar(at)
     assert not at.exception
     assert len(at.error) == 0
     assert any(exito.value.startswith("Ruta: (0, 0) → ") for exito in at.success)
-    assert len(at.dataframe) == len(ALGORITMOS)  # un laberinto ofrece todos, Greedy incluido
+    # un laberinto ofrece todos, Greedy incluido
+    assert len(tablas_de_pasos(at)) == len(ALGORITMOS)
 
 
 def test_laberinto_con_inicio_y_objetivo_en_el_archivo_los_preselecciona():
@@ -401,6 +535,7 @@ def test_laberinto_muestra_vista_previa_sin_resultados():
     at = nueva_app()
     elegir_archivo(at, "laberinto_clase.json")
     assert len(at.get("image")) == 1  # solo la vista previa
+    elegir_todos(at, "laberinto_clase.json")
     ejecutar(at)
     assert len(at.get("image")) == 1 + len(ALGORITMOS)  # vista previa + una gráfica por algoritmo
 
@@ -616,12 +751,17 @@ def test_la_ultima_ejecucion_vive_en_un_solo_hueco():
     at = nueva_app()
     elegir_archivo(at, "grafo_lista.json")
     elegir_nodos(at, "grafo_lista.json", "A", "H")
+    elegir_todos(at, "grafo_lista.json")
     ejecutar(at)
 
     ultima = at.session_state["ultima_ejecucion"]
-    assert set(ultima) == {"archivo", "firma", "resultados"}
+    assert set(ultima) == {"archivo", "firma", "resultados", "inferencia"}
     assert ultima["archivo"] == "grafo_lista.json"
-    assert ultima["firma"] == ("A", "H", ("BFS", "DFS", "UCS"))
+    # inicio, objetivo, algoritmos, y las respuestas (meta, prioridad, usar la heurística)
+    assert ultima["firma"] == ("A", "H", ("BFS", "DFS", "UCS"), "menor_costo", "garantia", True)
+    # La inferencia con la que se recomendó, para explicar la comparativa con sus reglas.
+    assert ultima["inferencia"].recomendados == ["BFS"]
+    assert ultima["inferencia"].hechos["meta"] == "menor_costo"
     assert list(ultima["resultados"]) == ["BFS", "DFS", "UCS"]
     assert ultima["resultados"]["BFS"].ruta == ["A", "B", "E", "H"]
 
@@ -630,12 +770,13 @@ def test_los_resultados_sobreviven_a_otro_rerun_y_no_se_muestran_obsoletos():
     at = nueva_app()
     elegir_archivo(at, "grafo_lista.json")
     elegir_nodos(at, "grafo_lista.json", "A", "H")
+    elegir_todos(at, "grafo_lista.json")
     ejecutar(at)
-    assert len(at.dataframe) == 3
+    assert len(tablas_de_pasos(at)) == 3
 
     at.run()  # un rerun cualquiera (lo que causaría otro widget)
     assert not at.exception
-    assert len(at.dataframe) == 3
+    assert len(tablas_de_pasos(at)) == 3
     assert RUTA_A_H in [exito.value for exito in at.success]
 
     at.selectbox(key="objetivo::grafo_lista.json").select("G").run()  # firma distinta
@@ -644,7 +785,7 @@ def test_los_resultados_sobreviven_a_otro_rerun_y_no_se_muestran_obsoletos():
     assert len(at.error) == 0
 
     at.selectbox(key="objetivo::grafo_lista.json").select("H").run()  # vuelve a coincidir
-    assert len(at.dataframe) == 3
+    assert len(tablas_de_pasos(at)) == 3
 
     at.multiselect(key="algoritmos::grafo_lista.json").unselect("DFS").run()  # otra firma
     assert len(at.dataframe) == 0
@@ -654,12 +795,15 @@ def test_ejecutar_sobrescribe_el_hueco():
     at = nueva_app()
     elegir_archivo(at, "grafo_lista.json")
     elegir_nodos(at, "grafo_lista.json", "A", "H")
+    elegir_todos(at, "grafo_lista.json")
     ejecutar(at)
     elegir_nodos(at, "grafo_lista.json", "A", "G")
     assert len(at.dataframe) == 0
     ejecutar(at)
 
-    assert at.session_state["ultima_ejecucion"]["firma"] == ("A", "G", ("BFS", "DFS", "UCS"))
+    assert at.session_state["ultima_ejecucion"]["firma"] == (
+        "A", "G", ("BFS", "DFS", "UCS"), "menor_costo", "garantia", True
+    )
     rutas = [exito.value for exito in at.success]
     assert rutas
     assert all(ruta.startswith("Ruta: A → ") and ruta.endswith(" → G") for ruta in rutas)
@@ -672,11 +816,18 @@ def test_los_resultados_de_un_archivo_no_aparecen_en_otro_con_la_misma_seleccion
     at = nueva_app()
     elegir_archivo(at, "grafo_lista.json")
     elegir_nodos(at, "grafo_lista.json", "A", "H")
+    elegir_todos(at, "grafo_lista.json")
     ejecutar(at)
-    assert len(at.dataframe) == 3
+    assert len(tablas_de_pasos(at)) == 3
+    assert at.session_state["ultima_ejecucion"]["firma"] == (
+        "A", "H", ("BFS", "DFS", "UCS"), "menor_costo", "garantia", True
+    )
 
     elegir_archivo(at, "grafo_costos.json")  # también tiene los nodos A..H
-    elegir_nodos(at, "grafo_costos.json", "A", "H")  # misma firma que la corrida anterior
+    elegir_nodos(at, "grafo_costos.json", "A", "H")
+    elegir_todos(at, "grafo_costos.json")
+    # Mismos nodos, algoritmos y respuestas que la corrida anterior: solo cambia el archivo.
+    assert algoritmos_marcados(at, "grafo_costos.json") == ["BFS", "DFS", "UCS"]
     assert at.session_state["ultima_ejecucion"]["archivo"] == "grafo_lista.json"
     assert len(at.dataframe) == 0
     assert len(at.success) == 0
@@ -690,8 +841,8 @@ def test_los_algoritmos_siempre_van_en_el_orden_del_registro():
     ejecutar(at)
 
     assert at.session_state["ultima_ejecucion"]["firma"][2] == ("BFS", "DFS")
-    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS"]
-    assert len(at.dataframe) == 2
+    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS", PESTANA_COMPARATIVA]
+    assert len(tablas_de_pasos(at)) == 2
 
 
 def test_un_solo_algoritmo_y_cero_algoritmos():
@@ -716,12 +867,17 @@ def test_objetivo_inalcanzable_no_es_un_error():
     at = nueva_app()
     elegir_archivo(at, "arbol_dirigido.json")
     elegir_nodos(at, "arbol_dirigido.json", "x3", "x0")  # el árbol es dirigido: sin camino
+    elegir_todos(at, "arbol_dirigido.json")
     ejecutar(at)
     assert not at.exception
     assert len(at.error) == 0
     assert len(at.success) == 0
     assert any("No existe ruta" in aviso.value for aviso in at.warning)
-    assert len(at.dataframe) == 3
+    assert len(tablas_de_pasos(at)) == 3
+    # La comparativa también lo cuenta: nadie encontró ruta, y la tabla lo dice sin errores.
+    tabla = pestana(at, PESTANA_COMPARATIVA).dataframe[0].value
+    assert tabla["¿Encontró ruta?"].tolist() == ["No", "No", "No"]
+    assert any("no existe ruta" in texto for texto in valores(pestana(at, PESTANA_COMPARATIVA).markdown))
 
 
 def test_inicio_igual_al_objetivo_se_ejecuta():
@@ -734,13 +890,15 @@ def test_inicio_igual_al_objetivo_se_ejecuta():
 
 
 def test_las_opciones_de_algoritmos_siguen_al_objetivo(monkeypatch):
+    # Un algoritmo registrado que el sistema experto no conoce no se ofrece: las opciones son lo
+    # que el motor da por compatible y además se puede ejecutar.
     monkeypatch.setitem(ALGORITMOS, "Heur", Algoritmo("Heur", bfs, True))
     at = nueva_app()
     elegir_archivo(at, "grafo_extendido.json")  # h declarada solo hacia H
     clave = "algoritmos::grafo_extendido.json"
-    assert at.multiselect(key=clave).options == ["BFS", "DFS", "UCS", "Greedy", "A*", "Heur"]
-    # por defecto, todas
-    assert at.multiselect(key=clave).value == ["BFS", "DFS", "UCS", "Greedy", "A*", "Heur"]
+    assert at.multiselect(key=clave).options == ["BFS", "DFS", "UCS", "Greedy", "A*"]
+    # por defecto, los recomendados (menor costo con garantía)
+    assert at.multiselect(key=clave).value == ["UCS", "A*"]
 
     at.selectbox(key="objetivo::grafo_extendido.json").select("G").run()
     assert not at.exception
@@ -758,17 +916,21 @@ def test_un_grafo_con_costo_negativo_no_ofrece_ucs_pero_si_bfs_y_dfs():
 
     assert not at.exception
     assert at.multiselect(key=clave).options == ["BFS", "DFS"]
-    assert at.multiselect(key=clave).value == ["BFS", "DFS"]
+    # Con costos negativos nadie garantiza el menor costo: no hay recomendados y no va marcado nada.
+    assert at.multiselect(key=clave).value == []
     # El aviso del validador explica por qué (el archivo se carga igual).
     assert any("costo negativo" in aviso.value for aviso in at.warning)
     assert any("se excluyen UCS" in aviso.value for aviso in at.warning)
 
+    elegir_todos(at, "negativo.json")
     ejecutar(at)
     assert not at.exception
     assert len(at.error) == 0
-    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS"]
-    assert len(at.dataframe) == 2
-    assert at.session_state["ultima_ejecucion"]["firma"] == ("A", "C", ("BFS", "DFS"))
+    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS", PESTANA_COMPARATIVA]
+    assert len(tablas_de_pasos(at)) == 2
+    assert at.session_state["ultima_ejecucion"]["firma"] == (
+        "A", "C", ("BFS", "DFS"), "menor_costo", "garantia", True
+    )
 
     # Cambiar el objetivo no devuelve UCS mientras el grafo siga teniendo la arista negativa.
     at.selectbox(key="objetivo::negativo.json").select("B").run()
@@ -781,11 +943,13 @@ def test_un_grafo_sin_costos_negativos_ofrece_ucs_y_lo_ejecuta():
     elegir_archivo(at, "grafo_costos.json")
     elegir_nodos(at, "grafo_costos.json", "A", "H")
     assert at.multiselect(key="algoritmos::grafo_costos.json").options == ["BFS", "DFS", "UCS"]
+    assert algoritmos_marcados(at, "grafo_costos.json") == ["UCS"]  # el recomendado
 
+    elegir_todos(at, "grafo_costos.json")
     ejecutar(at)
     assert not at.exception
     assert len(at.error) == 0
-    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS", "UCS"]
+    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS", "UCS", PESTANA_COMPARATIVA]
     assert RUTA_A_H_DE_MENOR_COSTO in [exito.value for exito in at.success]
     # Las entradas obsoletas de UCS se avisan como notas de su pestaña.
     notas = [aviso.value for aviso in at.info]
@@ -809,12 +973,13 @@ def test_greedy_se_ofrece_solo_con_h_hacia_el_objetivo_y_se_ejecuta():
     elegir_archivo(at, "grafo_extendido.json")  # h declarada solo hacia H; el objetivo es H
     clave = "algoritmos::grafo_extendido.json"
     assert at.multiselect(key=clave).options == ["BFS", "DFS", "UCS", "Greedy", "A*"]
-    assert at.multiselect(key=clave).value == ["BFS", "DFS", "UCS", "Greedy", "A*"]
+    assert at.multiselect(key=clave).value == ["UCS", "A*"]  # los recomendados; Greedy no
 
+    elegir_todos(at, "grafo_extendido.json")
     ejecutar(at)
     assert not at.exception
     assert len(at.error) == 0
-    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS", "UCS", "Greedy", "A*"]
+    assert [pestana.label for pestana in at.tabs] == [*ALGORITMOS, PESTANA_COMPARATIVA]
     greedy_tab = at.tabs[3]
     assert [exito.value for exito in greedy_tab.success] == [RUTA_A_H_DE_MENOR_COSTO]
     tabla = greedy_tab.dataframe[0].value
@@ -831,10 +996,11 @@ def test_greedy_se_ofrece_solo_con_h_hacia_el_objetivo_y_se_ejecuta():
     assert not at.exception
     assert at.multiselect(key=clave).options == ["BFS", "DFS", "UCS"]
     assert "Greedy" not in at.multiselect(key=clave).value
+    elegir_todos(at, "grafo_extendido.json")
     ejecutar(at)
     assert not at.exception
     assert len(at.error) == 0
-    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS", "UCS"]
+    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS", "UCS", PESTANA_COMPARATIVA]
 
 
 def test_greedy_corre_en_el_laberinto_de_clase():
@@ -842,6 +1008,7 @@ def test_greedy_corre_en_el_laberinto_de_clase():
     elegir_archivo(at, "laberinto_clase.json")
     clave = "algoritmos::laberinto_clase.json"
     assert at.multiselect(key=clave).options == ["BFS", "DFS", "UCS", "Greedy", "A*"]  # Manhattan siempre
+    elegir_todos(at, "laberinto_clase.json")
     ejecutar(at)
     assert not at.exception
     assert len(at.error) == 0
@@ -874,10 +1041,15 @@ def test_un_grafo_con_costo_negativo_no_ofrece_greedy_aunque_tenga_h():
     elegir_nodos(at, "negativo_con_h.json", "A", "C")
     assert at.multiselect(key="algoritmos::negativo_con_h.json").options == ["BFS", "DFS"]
     assert any("se excluyen UCS, Greedy y A" in aviso.value for aviso in at.warning)
+    # El sistema experto da la misma razón: los costos negativos, no la falta de h(n).
+    excluidos = excluidos_mostrados(at)
+    assert set(excluidos) == {"UCS", "Greedy", "A*"}
+    assert not any(SIN_H in razon for razon in excluidos.values())
+    elegir_todos(at, "negativo_con_h.json")
     ejecutar(at)
     assert not at.exception
     assert len(at.error) == 0
-    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS"]
+    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS", PESTANA_COMPARATIVA]
 
 
 GRAFO_CON_H_PARCIAL = (
@@ -909,10 +1081,11 @@ def test_a_estrella_se_ofrece_solo_con_h_hacia_el_objetivo_y_se_ejecuta():
     assert "A*" in at.multiselect(key=clave).options
     assert "A*" in at.multiselect(key=clave).value
 
+    elegir_todos(at, "grafo_extendido.json")
     ejecutar(at)
     assert not at.exception
     assert len(at.error) == 0
-    assert [pestana.label for pestana in at.tabs][-1] == "A*"
+    assert [pestana.label for pestana in at.tabs][-2:] == ["A*", PESTANA_COMPARATIVA]
     astar_tab = at.tabs[4]
     assert [exito.value for exito in astar_tab.success] == [RUTA_A_H_DE_MENOR_COSTO]
     tabla = astar_tab.dataframe[0].value
@@ -932,6 +1105,7 @@ def test_a_estrella_se_ofrece_solo_con_h_hacia_el_objetivo_y_se_ejecuta():
     assert not at.exception
     assert "A*" not in at.multiselect(key=clave).options
     assert "A*" not in at.multiselect(key=clave).value
+    elegir_todos(at, "grafo_extendido.json")
     ejecutar(at)
     assert not at.exception
     assert len(at.error) == 0
@@ -942,6 +1116,7 @@ def test_a_estrella_corre_en_el_laberinto_de_clase():
     at = nueva_app()
     elegir_archivo(at, "laberinto_clase.json")
     assert "A*" in at.multiselect(key="algoritmos::laberinto_clase.json").options  # Manhattan
+    elegir_todos(at, "laberinto_clase.json")
     ejecutar(at)
     assert not at.exception
     assert len(at.error) == 0
@@ -977,9 +1152,6 @@ def test_a_estrella_reabre_un_nodo_y_la_app_lo_muestra_en_la_nota_y_en_la_tabla(
 
 
 def test_el_asterisco_de_a_estrella_se_escapa_en_los_mensajes_y_no_en_la_pestana(monkeypatch):
-    def roto(espacio, inicio, objetivo, registrar=True):
-        raise RuntimeError("falla de prueba")
-
     monkeypatch.setitem(ALGORITMOS, "A*", Algoritmo("A*", roto, True, True))
     at = nueva_app()
     elegir_archivo(at, "grafo_extendido.json")
@@ -992,22 +1164,27 @@ def test_el_asterisco_de_a_estrella_se_escapa_en_los_mensajes_y_no_en_la_pestana
 
 
 def test_un_algoritmo_que_falla_no_oculta_a_los_demas(monkeypatch):
-    def roto(espacio, inicio, objetivo, registrar=True):
-        raise RuntimeError("falla de prueba")
-
-    monkeypatch.setitem(ALGORITMOS, "Roto", Algoritmo("Roto", roto, False))
+    # El motor solo ofrece algoritmos que conoce: se rompe uno de los que se ofrecen.
+    monkeypatch.setitem(ALGORITMOS, "DFS", Algoritmo("DFS", roto, False))
     at = nueva_app()
     elegir_archivo(at, "grafo_lista.json")
     elegir_nodos(at, "grafo_lista.json", "A", "H")
+    elegir_todos(at, "grafo_lista.json")
     ejecutar(at)
 
     assert not at.exception
-    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS", "UCS", "Roto"]
-    assert len(at.dataframe) == 3
+    assert [pestana.label for pestana in at.tabs] == ["BFS", "DFS", "UCS", PESTANA_COMPARATIVA]
+    assert len(tablas_de_pasos(at)) == 2
     assert RUTA_A_H in [exito.value for exito in at.success]
     (error,) = at.error
-    assert "Roto" in error.value
+    assert "DFS" in error.value
     assert "falla de prueba" not in error.value  # sin detalles técnicos
+    assert error in pestana(at, "DFS").error
+    # La comparativa usa solo los resultados que salieron, y sigue con su tabla y su texto.
+    tabla = pestana(at, PESTANA_COMPARATIVA).dataframe[0].value
+    assert tabla["Algoritmo"].tolist() == ["BFS", "UCS"]
+    assert len(pestana(at, PESTANA_COMPARATIVA).markdown) >= 2
+    assert at.session_state["ultima_ejecucion"]["resultados"]["DFS"] is None
 
 
 def test_una_grafica_que_falla_no_tumba_la_pantalla(monkeypatch):
@@ -1018,10 +1195,11 @@ def test_una_grafica_que_falla_no_tumba_la_pantalla(monkeypatch):
     at = nueva_app()
     elegir_archivo(at, "grafo_lista.json")
     elegir_nodos(at, "grafo_lista.json", "A", "H")
+    elegir_todos(at, "grafo_lista.json")
     ejecutar(at)
 
     assert not at.exception
-    assert len(at.dataframe) == 3  # las tablas se muestran igual
+    assert len(tablas_de_pasos(at)) == 3  # las tablas se muestran igual
     assert RUTA_A_H in [exito.value for exito in at.success]
     assert len(at.error) == 3  # una por algoritmo
     assert all("gráfica" in error.value for error in at.error)
@@ -1086,11 +1264,13 @@ def test_nombres_hostiles_se_muestran_literales_de_punta_a_punta():
     elegir_archivo(at, ARCHIVO_HOSTIL)
     assert not at.exception
     elegir_nodos(at, ARCHIVO_HOSTIL, "$\\foo$", "[a](http://x)")
+    elegir_todos(at, ARCHIVO_HOSTIL)
     ejecutar(at)
 
     assert not at.exception
     assert len(at.error) == 0  # ni errores de carga ni "no se pudo dibujar"
-    assert len(at.dataframe) == 3
+    assert len(tablas_de_pasos(at)) == 3
+    assert etiquetas_de_pestanas(at)[-1] == PESTANA_COMPARATIVA  # su texto también se revisa abajo
     assert len(at.get("image")) == 3
     assert r"Ruta: \$\\foo\$ → \*\*x\*\* → \_a\_ → \[a\](http\://x)" in [
         exito.value for exito in at.success
@@ -1156,9 +1336,10 @@ def test_cada_ejemplo_se_ejecuta_sin_errores(ejemplo):
     if isinstance(problema, ProblemaGrafo):
         inicio, objetivo = extremos_validos(problema)
         elegir_nodos(at, ejemplo, inicio, objetivo)
+    elegir_todos(at, ejemplo)
     ejecutar(at)
 
-    # Los que la app ofrece (todos marcados al principio): Greedy y A* solo si hay h(n) hacia el
+    # Los que la app ofrece (aquí se marcan todos): Greedy y A* solo si hay h(n) hacia el
     # objetivo, y un grafo con una arista negativa no ofrece UCS, Greedy ni A*.
     objetivo = extremos_validos(problema)[1]
     ofrecidos = algoritmos_ofrecidos(problema, objetivo)
@@ -1169,8 +1350,8 @@ def test_cada_ejemplo_se_ejecuta_sin_errores(ejemplo):
     assert ("Greedy" in ofrecidos) == ("A*" in ofrecidos) == (con_h and not con_negativos)
     assert not at.exception
     assert len(at.error) == 0
-    assert len(at.dataframe) == len(ofrecidos)
-    assert [pestana.label for pestana in at.tabs] == ofrecidos
+    assert len(tablas_de_pasos(at)) == len(ofrecidos)
+    assert [pestana.label for pestana in at.tabs] == [*ofrecidos, PESTANA_COMPARATIVA]
     assert len(at.success) >= 1
 
 
@@ -1339,6 +1520,7 @@ def test_la_nota_del_tope_se_muestra_como_aviso_informativo_con_ruta(monkeypatch
     abierto = ProblemaLaberinto(matriz=[[0] * 6 for _ in range(6)])
     at = nueva_app({"abierto.json": ResultadoCarga(abierto, [])})
     elegir_archivo(at, "abierto.json")
+    elegir_todos(at, "abierto.json")
     ejecutar(at)
     assert not at.exception
     assert len(at.error) == 0
@@ -1346,7 +1528,7 @@ def test_la_nota_del_tope_se_muestra_como_aviso_informativo_con_ruta(monkeypatch
     assert len(avisos) == len(ALGORITMOS)  # una por algoritmo
     assert all("primeros 3 pasos" in aviso for aviso in avisos)
     assert all("el algoritmo corrió completo." in aviso for aviso in avisos)
-    assert [len(tabla.value) for tabla in at.dataframe] == [3] * len(ALGORITMOS)
+    assert [len(tabla.value) for tabla in tablas_de_pasos(at)] == [3] * len(ALGORITMOS)
     assert len(at.success) == len(ALGORITMOS)  # el resultado no cambia: todas encontraron ruta
     assert not [v for v in valores(at.warning) if v.startswith(PREFIJO_TOPE_DE_PASOS)]
 
@@ -1372,6 +1554,7 @@ def test_las_notas_que_no_son_entradas_ignoradas_siguen_todas_visibles(monkeypat
     at = nueva_app()
     elegir_archivo(at, "grafo_costos.json")
     elegir_nodos(at, "grafo_costos.json", "A", "H")
+    elegir_todos(at, "grafo_costos.json")
     ejecutar(at)
     assert not at.exception
     infos = valores(at.info)
@@ -1380,3 +1563,620 @@ def test_las_notas_que_no_son_entradas_ignoradas_siguen_todas_visibles(monkeypat
     assert len([v for v in infos if v.startswith(PREFIJO_TOPE_DE_PASOS)]) == 3
     assert "Entrada ignorada: E con costo 9" in infos  # las de UCS, menos de cinco: todas
     assert "Entrada ignorada: G con costo 9" in infos
+
+
+# ---------------------------------------------------------------------------
+# Sistema experto y comparativa integrados (flujo del Experimento A)
+#
+# Los valores de los radios son los códigos del motor y las etiquetas que se ven están en
+# español (``format_func``): con AppTest ``options`` da las etiquetas, y ``value`` y
+# ``set_value`` usan los códigos.
+# ---------------------------------------------------------------------------
+
+SIN_H = "no hay h(n) en el JSON"
+SIN_EFECTO = "(sin efecto: el algoritmo quedó excluido)"
+AVISO_COSTOS_NEGATIVOS = "con costos negativos ningún algoritmo ofrece la garantía de menor costo"
+AVISO_SIN_RECOMENDACION = "ninguna regla recomienda un algoritmo para esta combinación"
+AL_MENOS_UNO = "Elige al menos un algoritmo"
+
+
+def avisos(at: AppTest) -> list[str]:
+    return [desescapar(aviso.value) for aviso in at.warning]
+
+
+def test_laberinto_recomienda_bfs():
+    at = abrir("laberinto_clase.json")
+    responder(at, "laberinto_clase.json", meta="menor_costo")
+    assert not at.exception
+    assert "BFS" in algoritmos_marcados(at, "laberinto_clase.json")
+
+
+def test_excluidos_muestran_razon():
+    at = abrir("grafo_lista.json")
+    assert not at.exception
+    assert any(SIN_H in markdown.value for markdown in at.markdown)
+    excluidos = excluidos_mostrados(at)
+    assert set(excluidos) == {"Greedy", "A*"}
+    assert all(SIN_H in razon for razon in excluidos.values())
+
+
+def test_flujo_completo_extendido():
+    archivo = "grafo_extendido.json"
+    at = abrir(archivo, "A", "H")
+    responder(at, archivo, meta="menor_costo")
+    # Por defecto solo van los recomendados, y con dos o más sale la comparativa.
+    assert algoritmos_marcados(at, archivo) == ["UCS", "A*"]
+    ejecutar(at)
+    assert not at.exception and len(at.error) == 0
+    assert etiquetas_de_pestanas(at) == ["UCS", "A*", PESTANA_COMPARATIVA]
+    assert pestana(at, PESTANA_COMPARATIVA).dataframe[0].value["Algoritmo"].tolist() == ["UCS", "A*"]
+
+    # Con los cinco compatibles marcados, la tabla de la comparativa tiene cinco filas.
+    elegir_todos(at, archivo)
+    ejecutar(at)
+    assert not at.exception and len(at.error) == 0
+    assert etiquetas_de_pestanas(at) == [*ALGORITMOS, PESTANA_COMPARATIVA]
+    tabla = pestana(at, PESTANA_COMPARATIVA).dataframe[0].value
+    assert list(tabla.columns) == COLUMNAS
+    assert tabla["Algoritmo"].tolist() == list(ALGORITMOS)
+    assert len(tabla) == 5
+    assert tabla["Tiempo (ms)"].notna().all()
+
+
+def test_cambiar_objetivo_recalcula():
+    archivo = "grafo_extendido.json"
+    at = abrir(archivo)  # el archivo trae A y H, y su h es hacia H
+    assert excluidos_mostrados(at) == {}
+
+    at.selectbox(key=f"objetivo::{archivo}").select("G").run()
+    assert not at.exception
+    excluidos = excluidos_mostrados(at)
+    assert set(excluidos) == {"Greedy", "A*"}
+    assert all("otro objetivo" in razon for razon in excluidos.values())
+
+    at.selectbox(key=f"objetivo::{archivo}").select("H").run()
+    assert excluidos_mostrados(at) == {}
+
+
+def test_desmarcar_heuristica():
+    archivo = "grafo_extendido.json"
+    at = abrir(archivo, "A", "H")
+    assert at.checkbox(key=f"usar_heuristica::{archivo}").value is True
+    assert excluidos_mostrados(at) == {}
+
+    responder(at, archivo, usar_heuristica=False)
+    assert not at.exception
+    excluidos = excluidos_mostrados(at)
+    assert set(excluidos) == {"Greedy", "A*"}
+    assert all(SIN_H in razon for razon in excluidos.values())
+    assert at.multiselect(key=f"algoritmos::{archivo}").options == ["BFS", "DFS", "UCS"]
+
+    # Volver a marcarla lo devuelve todo: la casilla no cambia el archivo cargado.
+    responder(at, archivo, usar_heuristica=True)
+    assert excluidos_mostrados(at) == {}
+    assert at.multiselect(key=f"algoritmos::{archivo}").options == list(ALGORITMOS)
+
+
+def test_ejecutar_con_ceros_algoritmos():
+    archivo = "grafo_lista.json"
+    at = abrir(archivo, "A", "H")
+    elegir_solo(at, archivo, [])
+    assert not at.exception
+    assert any(AL_MENOS_UNO in aviso for aviso in avisos(at))
+    (boton,) = botones_ejecutar(at)
+    assert boton.disabled
+    assert tablas_de_pasos(at) == []
+
+
+# --- las preguntas ---
+
+
+def test_las_preguntas_tienen_etiquetas_en_espanol_y_valores_del_motor():
+    archivo = "grafo_costos.json"
+    at = abrir(archivo)
+    meta, prioridad = at.radio(key=f"meta::{archivo}"), at.radio(key=f"prioridad::{archivo}")
+    # ``options`` son las etiquetas que se ven; ``value`` y ``set_value``, los códigos del motor.
+    assert meta.options == ["Cualquier ruta", "La ruta con menos pasos", "La ruta de menor costo"]
+    assert prioridad.options == ["Rapidez", "Garantía de ruta óptima"]
+    assert (meta.value, prioridad.value) == ("menor_costo", "garantia")  # los valores por defecto
+    assert meta.index == 2 and prioridad.index == 1
+    assert [meta.label, prioridad.label] == [
+        "¿Qué quieres resolver?", "¿Prefieres rapidez o garantía de ruta óptima?"
+    ]
+    # Hay una etiqueta por cada código del motor, sin repetidas.
+    assert len(meta.options) == len(set(meta.options)) == len(OPCIONES_META["grafo"])
+    assert len(prioridad.options) == len(set(prioridad.options)) == len(PRIORIDADES)
+
+    responder(at, archivo, meta="menos_pasos", prioridad="velocidad")
+    assert not at.exception
+    assert at.radio(key=f"meta::{archivo}").value == "menos_pasos"
+    assert at.radio(key=f"prioridad::{archivo}").value == "velocidad"
+
+
+def test_cada_archivo_tiene_sus_propias_respuestas():
+    at = abrir("grafo_lista.json")
+    responder(at, "grafo_lista.json", meta="ruta_cualquiera", prioridad="velocidad")
+    elegir_archivo(at, "grafo_costos.json")
+    assert at.radio(key="meta::grafo_costos.json").value == "menor_costo"
+    assert at.radio(key="prioridad::grafo_costos.json").value == "garantia"
+    assert "meta::grafo_lista.json" not in {radio.key for radio in at.radio}
+
+
+def test_la_pantalla_sigue_el_orden_del_flujo():
+    archivo = "grafo_extendido.json"
+    at = abrir(archivo)
+    ejecutar(at)
+    assert orden_de_la_pantalla(at) == [
+        f"selectbox:inicio::{archivo}",
+        f"selectbox:objetivo::{archivo}",
+        "subheader:Información detectada",
+        f"checkbox:usar_heuristica::{archivo}",
+        "subheader:Preguntas",
+        f"radio:meta::{archivo}",
+        f"radio:prioridad::{archivo}",
+        "subheader:Recomendación",
+        f"multiselect:algoritmos::{archivo}",
+        "button:Ejecutar",
+        "subheader:Resultados",
+    ]
+
+
+# --- información detectada ---
+
+
+@pytest.mark.parametrize(
+    "archivo, inicio, objetivo, esperado",
+    [
+        ("laberinto_clase.json", None, None, "costos ✘, heurística ✔, dirigido ✘"),
+        ("laberinto_notas.json", None, None, "costos ✘, heurística ✔, dirigido ✘"),
+        ("grafo_lista.json", "A", "H", "costos ✘, heurística ✘, dirigido ✘"),
+        ("grafo_costos.json", "A", "H", "costos ✔, heurística ✘, dirigido ✘"),
+        ("grafo_extendido.json", "A", "H", "costos ✔, heurística ✔, dirigido ✘"),
+        ("arbol_dirigido.json", "x0", "x3", "costos ✘, heurística ✘, dirigido ✔"),
+    ],
+)
+def test_informacion_detectada(archivo, inicio, objetivo, esperado):
+    at = abrir(archivo, inicio, objetivo)
+    assert not at.exception
+    assert [subtitulo.value for subtitulo in at.subheader].count("Información detectada") == 1
+    assert valores(at.markdown).count(esperado) == 1
+
+
+def test_informacion_detectada_muestra_los_hechos_que_uso_el_motor():
+    # En un laberinto ``analizar`` no ve heurística: la deriva R03, y eso es lo que se muestra.
+    problema = cargar_ejemplo("laberinto_clase.json").problema
+    assert analizar(problema)["heuristica_disponible"] is False
+    at = abrir("laberinto_clase.json")
+    ejecutar(at)
+    hechos = at.session_state["ultima_ejecucion"]["inferencia"].hechos
+    assert hechos["heuristica_disponible"] is True
+    assert "costos ✘, heurística ✔, dirigido ✘" in valores(at.markdown)
+
+    # Con la casilla desmarcada, la línea y el motor coinciden: sin heurística.
+    archivo = "grafo_extendido.json"
+    at = abrir(archivo, "A", "H")
+    responder(at, archivo, usar_heuristica=False)
+    assert "costos ✔, heurística ✘, dirigido ✘" in valores(at.markdown)
+    assert "costos ✔, heurística ✔, dirigido ✘" not in valores(at.markdown)
+    ejecutar(at)
+    assert at.session_state["ultima_ejecucion"]["inferencia"].hechos["heuristica_disponible"] is False
+
+
+@pytest.mark.parametrize(
+    "archivo, inicio, objetivo, hay_casilla",
+    [
+        ("grafo_extendido.json", "A", "H", True),
+        ("grafo_extendido.json", "A", "G", True),  # la h declarada es hacia H, pero hay h(n)
+        ("grafo_lista.json", "A", "H", False),
+        ("grafo_costos.json", "A", "H", False),
+        ("arbol_dirigido.json", "x0", "x3", False),
+        ("laberinto_clase.json", None, None, False),  # Manhattan se deriva: no hay nada que desmarcar
+        ("laberinto_notas.json", None, None, False),
+    ],
+)
+def test_la_casilla_de_heuristica_solo_existe_con_h_declarada(archivo, inicio, objetivo, hay_casilla):
+    at = abrir(archivo, inicio, objetivo)
+    assert not at.exception
+    claves = {casilla.key for casilla in at.checkbox}
+    assert (f"usar_heuristica::{archivo}" in claves) == hay_casilla
+    assert len(claves) == (1 if hay_casilla else 0)
+
+
+# --- recomendación ---
+
+# (archivo, inicio, objetivo, meta, prioridad, recomendados que van marcados por defecto)
+DEFECTOS = [
+    ("laberinto_clase.json", None, None, "menor_costo", "garantia", ["BFS"]),
+    ("laberinto_clase.json", None, None, "menos_pasos", "garantia", ["BFS"]),
+    ("laberinto_clase.json", None, None, "ruta_cualquiera", "velocidad", ["DFS", "Greedy"]),
+    ("laberinto_notas.json", None, None, "menor_costo", "velocidad", ["BFS"]),
+    ("grafo_extendido.json", "A", "H", "menor_costo", "garantia", ["UCS", "A*"]),
+    ("grafo_extendido.json", "A", "H", "menor_costo", "velocidad", ["UCS", "A*"]),
+    ("grafo_extendido.json", "A", "H", "menos_pasos", "garantia", ["BFS"]),
+    ("grafo_extendido.json", "A", "H", "ruta_cualquiera", "velocidad", ["DFS", "Greedy"]),
+    ("grafo_extendido.json", "A", "G", "menor_costo", "garantia", ["UCS"]),  # h es hacia H
+    ("grafo_extendido.json", "A", "G", "ruta_cualquiera", "velocidad", ["DFS"]),
+    ("grafo_costos.json", "A", "H", "menor_costo", "garantia", ["UCS"]),
+    ("grafo_costos.json", "A", "H", "menos_pasos", "garantia", ["BFS"]),
+    ("grafo_costos.json", "A", "H", "ruta_cualquiera", "velocidad", ["DFS"]),
+    ("grafo_lista.json", "A", "H", "menor_costo", "garantia", ["BFS"]),
+    ("grafo_lista.json", "A", "H", "ruta_cualquiera", "velocidad", ["DFS"]),
+    ("arbol_dirigido.json", "x0", "x3", "menos_pasos", "garantia", ["BFS"]),
+]
+
+
+@pytest.mark.parametrize("archivo, inicio, objetivo, meta, prioridad, recomendados", DEFECTOS)
+def test_el_multiselect_arranca_con_los_recomendados(
+    archivo, inicio, objetivo, meta, prioridad, recomendados
+):
+    at = abrir(archivo, inicio, objetivo)
+    responder(at, archivo, meta=meta, prioridad=prioridad)
+    assert not at.exception
+    assert algoritmos_marcados(at, archivo) == recomendados
+    assert nombres_del_grupo(at, "Recomendados") == recomendados
+    # Los compatibles que no se recomiendan se ofrecen, pero no van marcados.
+    opciones = at.multiselect(key=f"algoritmos::{archivo}").options
+    assert set(recomendados) <= set(opciones)
+    assert nombres_del_grupo(at, "Compatibles") == [a for a in opciones if a not in recomendados]
+    # Con recomendados no sale ninguno de los avisos de "sin recomendación".
+    assert not any(
+        AVISO_SIN_RECOMENDACION in aviso or AVISO_COSTOS_NEGATIVOS in aviso for aviso in avisos(at)
+    )
+
+
+
+def test_cambiar_las_respuestas_recalcula_la_recomendacion():
+    archivo = "grafo_extendido.json"
+    at = abrir(archivo, "A", "H")
+    assert algoritmos_marcados(at, archivo) == ["UCS", "A*"]
+
+    # Las opciones no cambian, solo lo recomendado: Streamlit no reinicia la lista por sí
+    # solo (ver ``elegir_algoritmos``), y lo que el usuario había marcado a mano se descarta.
+    elegir_solo(at, archivo, ["DFS"])
+    responder(at, archivo, meta="menos_pasos")
+    assert at.multiselect(key=f"algoritmos::{archivo}").options == list(ALGORITMOS)
+    assert algoritmos_marcados(at, archivo) == ["BFS"]
+    assert nombres_del_grupo(at, "Recomendados") == ["BFS"]
+
+    responder(at, archivo, meta="ruta_cualquiera", prioridad="velocidad")
+    assert algoritmos_marcados(at, archivo) == ["DFS", "Greedy"]
+    assert nombres_del_grupo(at, "Recomendados") == ["DFS", "Greedy"]
+
+    responder(at, archivo, meta="menor_costo")
+    assert algoritmos_marcados(at, archivo) == ["UCS", "A*"]
+    assert not at.exception
+
+
+def test_cambiar_el_objetivo_reinicia_el_multiselect_a_la_nueva_recomendacion():
+    archivo = "grafo_extendido.json"
+    at = abrir(archivo, "A", "H")
+    elegir_solo(at, archivo, ["BFS"])  # el usuario cambió la selección a mano
+    assert algoritmos_marcados(at, archivo) == ["BFS"]
+
+    at.selectbox(key=f"objetivo::{archivo}").select("G").run()  # cambian las opciones
+    assert at.multiselect(key=f"algoritmos::{archivo}").options == ["BFS", "DFS", "UCS"]
+    assert algoritmos_marcados(at, archivo) == ["UCS"]  # de nuevo, lo recomendado
+
+    at.selectbox(key=f"objetivo::{archivo}").select("H").run()
+    assert algoritmos_marcados(at, archivo) == ["UCS", "A*"]
+
+
+def test_si_la_recomendacion_no_cambia_la_seleccion_del_usuario_se_conserva():
+    archivo = "grafo_lista.json"
+    at = abrir(archivo, "A", "H")
+    elegir_solo(at, archivo, ["BFS", "UCS"])
+    at.selectbox(key=f"objetivo::{archivo}").select("G").run()  # sin h: mismas opciones
+    assert algoritmos_marcados(at, archivo) == ["BFS", "UCS"]
+
+
+def test_las_advertencias_van_con_cada_algoritmo():
+    archivo = "grafo_costos.json"
+    at = abrir(archivo, "A", "H")  # menor costo: R15 avisa de BFS y DFS
+    recomendados, compatibles = texto_del_grupo(at, "Recomendados"), texto_del_grupo(at, "Compatibles")
+    assert nombres_del_grupo(at, "Recomendados") == ["UCS"]
+    assert "Aviso" not in recomendados
+    assert nombres_del_grupo(at, "Compatibles") == ["BFS", "DFS"]
+    assert compatibles.count("BFS y DFS no garantizan el menor costo") == 2  # uno por algoritmo
+
+    responder(at, archivo, meta="menos_pasos")  # R12: BFS se recomienda, pero ignora costos
+    assert nombres_del_grupo(at, "Recomendados") == ["BFS"]
+    assert "ignora costos" in texto_del_grupo(at, "Recomendados")
+
+
+def test_los_excluidos_no_llevan_advertencias_y_se_escapan():
+    at = abrir("grafo_costos.json", "A", "H")
+    texto = texto_del_grupo(at, "Excluidos")
+    assert "- Greedy: " in texto and "- A\\*: " in texto  # el nombre con su asterisco escapado
+    assert "Aviso" not in texto
+    assert excluidos_mostrados(at).keys() == {"Greedy", "A*"}
+
+
+
+# --- sin recomendación ---
+
+
+def test_ruta_cualquiera_con_garantia_no_recomienda_nada_y_lo_dice():
+    archivo = "grafo_lista.json"
+    at = abrir(archivo, "A", "H")
+    responder(at, archivo, meta="ruta_cualquiera", prioridad="garantia")
+    assert not at.exception
+    assert algoritmos_marcados(at, archivo) == []
+    assert nombres_del_grupo(at, "Recomendados") == []
+    textos = avisos(at)
+    assert any(AVISO_SIN_RECOMENDACION in aviso and "cambia la prioridad a rapidez" in aviso
+               for aviso in textos)
+    assert not any(AVISO_COSTOS_NEGATIVOS in aviso for aviso in textos)
+    assert any(AL_MENOS_UNO in aviso for aviso in textos)  # la advertencia de siempre se conserva
+    (boton,) = botones_ejecutar(at)
+    assert boton.disabled
+
+    responder(at, archivo, prioridad="velocidad")  # con prisa sí hay recomendación (DFS)
+    assert not any(AVISO_SIN_RECOMENDACION in aviso for aviso in avisos(at))
+    assert algoritmos_marcados(at, archivo) == ["DFS"]
+
+
+def test_con_costos_negativos_ningun_algoritmo_garantiza_el_menor_costo():
+    archivo = "negativo.json"
+    at = abrir(archivo, "A", "C", archivos={archivo: cargar_texto(GRAFO_CON_NEGATIVO)})
+    assert not at.exception
+    assert algoritmos_marcados(at, archivo) == []
+    textos = avisos(at)
+    assert any(AVISO_COSTOS_NEGATIVOS in aviso and "elige uno de los compatibles" in aviso
+               for aviso in textos)
+    assert not any(AVISO_SIN_RECOMENDACION in aviso for aviso in textos)
+    assert any(AL_MENOS_UNO in aviso for aviso in textos)
+
+    excluidos = excluidos_mostrados(at)
+    assert set(excluidos) == {"UCS", "Greedy", "A*"}
+    razon_r06 = next(regla.razon for regla in REGLAS if regla.id == "R06")
+    assert all(razon_r06 in razon for razon in excluidos.values())
+    assert nombres_del_grupo(at, "Compatibles") == ["BFS", "DFS"]
+    assert texto_del_grupo(at, "Compatibles").count("no garantizan el menor costo") == 2
+
+    # BFS y DFS se pueden elegir a mano y se comparan.
+    elegir_solo(at, archivo, ["BFS", "DFS"])
+    ejecutar(at)
+    assert not at.exception and len(at.error) == 0
+    assert etiquetas_de_pestanas(at) == ["BFS", "DFS", PESTANA_COMPARATIVA]
+
+
+
+# --- reglas activadas ---
+
+
+def test_las_reglas_activadas_muestran_id_condicion_conclusion_y_razon():
+    at = abrir("grafo_lista.json", "A", "H")
+    mostradas = reglas_mostradas(at)
+    reglas = {regla.id: regla for regla in REGLAS}
+    # Primero se derivan hechos (R04) y luego se concluye, en el orden de la base de reglas.
+    assert [re.match(r"\*\*(\w+)\*\*", texto).group(1) for texto in mostradas] == [
+        "R04", "R02", "R05", "R09", "R10",
+    ]
+    for texto in mostradas:
+        regla = reglas[re.match(r"\*\*(\w+)\*\*", texto).group(1)]
+        assert regla.descripcion in texto
+        assert describir_efecto(regla.efecto) in texto
+        assert regla.razon in texto
+    assert not any(SIN_EFECTO in texto for texto in mostradas)
+    assert [expansor.label for expansor in at.expander] == ["Reglas activadas"]
+    assert not at.expander[0].proto.expanded  # cerrado: es para quien quiera ver el detalle
+
+
+def test_una_regla_cuyo_recomendado_quedo_excluido_se_marca_sin_efecto():
+    archivo = "negativo.json"
+    at = abrir(archivo, "A", "C", archivos={archivo: cargar_texto(GRAFO_CON_NEGATIVO)})
+    mostradas = reglas_mostradas(at)
+    marcadas = [texto for texto in mostradas if SIN_EFECTO in texto]
+    assert len(marcadas) == 1
+    assert marcadas[0].startswith("**R11**")  # R11 recomienda UCS, y R06 lo excluyó
+    assert "R06" in "".join(mostradas)  # la que lo excluyó sí está, sin marca
+
+
+def test_la_traza_de_un_laberinto_no_habla_de_aristas():
+    at = abrir("laberinto_clase.json")
+    mostradas = reglas_mostradas(at)
+    (r04,) = [texto for texto in mostradas if texto.startswith("**R04**")]
+    assert "aristas" not in r04
+    (r07,) = [texto for texto in mostradas if texto.startswith("**R07**")]
+    assert "del archivo" not in r07  # en un laberinto la h no viene en el JSON: la deriva R03
+
+
+# --- ejecución y comparativa ---
+
+
+def test_un_solo_algoritmo_no_mide_tiempo_ni_muestra_comparativa():
+    archivo = "grafo_lista.json"
+    at = abrir(archivo, "A", "H")  # el recomendado es BFS
+    ejecutar(at)
+    assert not at.exception
+    assert etiquetas_de_pestanas(at) == ["BFS"]
+    assert len(at.dataframe) == 1
+    assert at.session_state["ultima_ejecucion"]["resultados"]["BFS"].tiempo_s is None
+
+
+def test_con_dos_o_mas_algoritmos_se_mide_el_tiempo_y_sale_la_comparativa():
+    archivo = "grafo_lista.json"
+    at = abrir(archivo, "A", "H")
+    elegir_todos(at, archivo)
+    ejecutar(at)
+    assert etiquetas_de_pestanas(at) == ["BFS", "DFS", "UCS", PESTANA_COMPARATIVA]
+    resultados = at.session_state["ultima_ejecucion"]["resultados"]
+    assert all(res.tiempo_s > 0 for res in resultados.values())
+    # Son los mismos resultados que muestran las pestañas de cada algoritmo.
+    assert RUTA_A_H in valores(pestana(at, "BFS").success)
+    assert len(tablas_de_pasos(at)) == 3
+    assert pestana(at, "BFS").dataframe[0].value.shape[0] == len(resultados["BFS"].pasos)
+
+
+def test_la_comparativa_explica_en_parrafos_separados():
+    archivo = "grafo_extendido.json"
+    at = abrir(archivo, "A", "H")
+    elegir_todos(at, archivo)
+    ejecutar(at)
+    ultima = at.session_state["ultima_ejecucion"]
+    texto = explicar(list(ultima["resultados"].values()), ultima["inferencia"])
+    parrafos = texto.split("\n\n")
+    assert len(parrafos) >= 3  # UCS y A*, los demás y las reglas
+
+    mostrados = valores(pestana(at, PESTANA_COMPARATIVA).markdown)
+    assert [desescapar(mostrado) for mostrado in mostrados] == parrafos
+    assert any("A\\*" in mostrado for mostrado in mostrados)  # el asterisco va escapado
+    assert any("El sistema experto recomendó UCS y A" in desescapar(p) for p in mostrados)
+
+
+def test_la_explicacion_pasa_por_markdown_seguro_parrafo_a_parrafo(monkeypatch):
+    texto = "Primero **negrita** y $\\x$.\n\nSegundo _x_ [a](http://b).\n\n- tercero"
+    monkeypatch.setattr(
+        "integradora.comparativa.explicacion.explicar", lambda resultados, inferencia=None: texto
+    )
+    archivo = "grafo_lista.json"
+    at = abrir(archivo, "A", "H")
+    elegir_todos(at, archivo)
+    ejecutar(at)
+    assert not at.exception and len(at.error) == 0
+    assert valores(pestana(at, PESTANA_COMPARATIVA).markdown) == [
+        "Primero \\*\\*negrita\\*\\* y \\$\\\\x\\$.",
+        "Segundo \\_x\\_ \\[a\\](http\\://b).",
+        "\\- tercero",
+    ]
+
+
+def test_si_la_explicacion_falla_la_tabla_se_muestra_igual(monkeypatch):
+    def falla(resultados, inferencia=None):
+        raise ValueError("falla de prueba")
+
+    monkeypatch.setattr("integradora.comparativa.explicacion.explicar", falla)
+    archivo = "grafo_lista.json"
+    at = abrir(archivo, "A", "H")
+    elegir_todos(at, archivo)
+    ejecutar(at)
+    assert not at.exception
+    assert len(pestana(at, PESTANA_COMPARATIVA).dataframe[0].value) == 3
+    (error,) = at.error
+    assert "explicar" in error.value and "falla de prueba" not in error.value
+
+
+def test_si_la_tabla_comparativa_falla_la_explicacion_se_muestra_igual(monkeypatch):
+    def falla(resultados):
+        raise ValueError("falla de prueba")
+
+    monkeypatch.setattr("integradora.comparativa.tabla.tabla_comparativa", falla)
+    archivo = "grafo_lista.json"
+    at = abrir(archivo, "A", "H")
+    elegir_todos(at, archivo)
+    ejecutar(at)
+    assert not at.exception
+    assert len(pestana(at, PESTANA_COMPARATIVA).markdown) >= 1
+    (error,) = at.error
+    assert "tabla" in error.value and "falla de prueba" not in error.value
+
+
+def test_con_un_solo_resultado_valido_no_hay_comparativa(monkeypatch):
+    monkeypatch.setitem(ALGORITMOS, "DFS", Algoritmo("DFS", roto, False))
+    archivo = "grafo_lista.json"
+    at = abrir(archivo, "A", "H")
+    elegir_solo(at, archivo, ["BFS", "DFS"])
+    ejecutar(at)
+    assert not at.exception
+    assert etiquetas_de_pestanas(at) == ["BFS", "DFS"]
+    assert len(at.error) == 1
+    assert len(at.dataframe) == 1
+
+
+# --- persistencia: firma e inferencia ---
+
+
+
+def test_cambiar_una_respuesta_oculta_los_resultados_aunque_la_seleccion_no_cambie():
+    archivo = "grafo_lista.json"
+    at = abrir(archivo, "A", "H")
+    ejecutar(at)
+    assert len(tablas_de_pasos(at)) == 1
+
+    responder(at, archivo, prioridad="velocidad")  # el recomendado sigue siendo BFS
+    assert algoritmos_marcados(at, archivo) == ["BFS"]
+    assert tablas_de_pasos(at) == [] and len(at.success) == 0
+
+    responder(at, archivo, prioridad="garantia")  # vuelve a coincidir con la ejecución
+    assert len(tablas_de_pasos(at)) == 1
+
+
+def test_cambiar_la_casilla_de_heuristica_oculta_los_resultados():
+    archivo = "grafo_extendido.json"
+    at = abrir(archivo, "A", "H")
+    ejecutar(at)
+    assert len(tablas_de_pasos(at)) == 2  # UCS y A*
+    responder(at, archivo, usar_heuristica=False)
+    assert tablas_de_pasos(at) == []
+    responder(at, archivo, usar_heuristica=True)
+    assert len(tablas_de_pasos(at)) == 2
+
+
+# --- si el motor falla ---
+
+
+def test_si_el_motor_falla_se_ofrece_todo_con_un_error_y_sin_excepcion(monkeypatch):
+    def falla(hechos, meta, prioridad):
+        raise ValueError("falla de prueba")
+
+    monkeypatch.setattr("integradora.experto.motor.inferir", falla)
+    archivo = "grafo_extendido.json"
+    at = abrir(archivo)
+    assert not at.exception
+    (error,) = at.error
+    assert "sistema experto" in error.value and "falla de prueba" not in error.value
+    # Como antes del sistema experto: todo lo que se puede ejecutar, y todo marcado.
+    opciones = ["BFS", "DFS", "UCS", "Greedy", "A*"]
+    assert at.multiselect(key=f"algoritmos::{archivo}").options == opciones
+    assert algoritmos_marcados(at, archivo) == opciones
+    assert texto_del_grupo(at, "Recomendados") is None
+
+    ejecutar(at)
+    assert not at.exception
+    assert etiquetas_de_pestanas(at) == [*opciones, PESTANA_COMPARATIVA]
+    assert at.session_state["ultima_ejecucion"]["inferencia"] is None
+    assert len(at.error) == 1  # el del motor; la comparativa se explica sin inferencia
+    assert len(pestana(at, PESTANA_COMPARATIVA).markdown) >= 1
+
+
+def test_si_el_analisis_falla_se_ofrece_todo_con_un_error_y_sin_excepcion(monkeypatch):
+    def falla(problema, objetivo=None):
+        raise ValueError("falla de prueba")
+
+    monkeypatch.setattr("integradora.experto.hechos.analizar", falla)
+    archivo = "grafo_lista.json"
+    at = abrir(archivo, "A", "H")
+    assert not at.exception
+    (error,) = at.error
+    assert "sistema experto" in error.value and "falla de prueba" not in error.value
+    assert algoritmos_marcados(at, archivo) == ["BFS", "DFS", "UCS"]
+    assert {radio.key for radio in at.radio} == set()
+    ejecutar(at)
+    assert not at.exception
+    assert etiquetas_de_pestanas(at) == ["BFS", "DFS", "UCS", PESTANA_COMPARATIVA]
+
+
+# --- todas las combinaciones de los ejemplos ---
+
+
+@pytest.mark.parametrize("ejemplo", EJEMPLOS_DE_BUSQUEDA)
+def test_cada_ejemplo_con_cada_meta_y_prioridad_se_recomienda_y_se_ejecuta_sin_fallos(ejemplo):
+    problema = cargar_ejemplo(ejemplo).problema
+    at = abrir(ejemplo)
+    if isinstance(problema, ProblemaGrafo):
+        elegir_nodos(at, ejemplo, *extremos_validos(problema))
+    for meta in OPCIONES_META[analizar(problema)["tipo"]]:
+        for prioridad in PRIORIDADES:
+            donde = (ejemplo, meta, prioridad)
+            responder(at, ejemplo, meta=meta, prioridad=prioridad)
+            assert not at.exception, donde
+            assert len(at.error) == 0, donde
+            marcados = algoritmos_marcados(at, ejemplo)
+            assert set(marcados) <= set(at.multiselect(key=f"algoritmos::{ejemplo}").options), donde
+            if not marcados:
+                continue
+            ejecutar(at)
+            assert not at.exception, donde
+            assert len(at.error) == 0, donde
+            hay_comparativa = PESTANA_COMPARATIVA in etiquetas_de_pestanas(at)
+            assert hay_comparativa == (len(marcados) >= 2), donde

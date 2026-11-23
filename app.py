@@ -1,8 +1,16 @@
-"""Aplicación Streamlit: búsqueda en grafos, árboles y laberintos (etapa 1: BFS, DFS y UCS).
+"""Aplicación Streamlit: búsqueda en grafos, árboles y laberintos (Experimento A).
 
-Este archivo solo orquesta la pantalla; ningún algoritmo vive aquí. Cada bloque de la
-pantalla es una función pequeña, para que las etapas siguientes (más algoritmos, sistema
-experto, comparativa, genético) añadan bloques sin reescribir los que ya existen.
+Este archivo solo orquesta la pantalla; ningún algoritmo ni regla vive aquí. Cada bloque de la
+pantalla es una función pequeña, para que las etapas siguientes (genético) añadan bloques sin
+reescribir los que ya existen.
+
+El flujo, en el orden de la pantalla: resumen e incidencias del archivo, inicio y objetivo,
+"Información detectada", las dos preguntas, la recomendación del sistema experto (con las
+reglas activadas), la lista de algoritmos (por defecto, los recomendados), las advertencias de
+la selección, el botón Ejecutar y los resultados (una pestaña por algoritmo y, con dos o más,
+la pestaña "Comparativa"). Cada recarga vuelve a analizar el archivo y a consultar al sistema
+experto: entre recargas solo se guardan la última ejecución y la última recomendación de cada
+archivo (para saber cuándo reiniciar la lista de algoritmos).
 
 Reglas que atraviesan todo el archivo:
 
@@ -14,8 +22,11 @@ Reglas que atraviesan todo el archivo:
   ``try/except Exception`` (jamás ``BaseException``: ``st.stop`` y ``st.rerun`` la usan),
   y todo ``main()`` va envuelto una vez más.
 * **Una sola ejecución guardada**: ``st.session_state["ultima_ejecucion"]`` guarda la última
-  corrida y solo se muestra mientras coincidan el archivo y la selección actuales, de modo
-  que cualquier otro widget ni la borra ni muestra resultados obsoletos.
+  corrida (con la inferencia que la recomendó) y solo se muestra mientras coincidan el archivo
+  y la firma actual (inicio, objetivo, algoritmos, respuestas y casilla de heurística), de
+  modo que cualquier otro widget ni la borra ni muestra resultados obsoletos.
+* **Si el sistema experto falla**, se avisa con un error corto y la pantalla se comporta como
+  antes de tenerlo: se ofrecen y se marcan todos los algoritmos que admite el archivo.
 """
 import logging
 import os
@@ -32,6 +43,8 @@ from integradora.busqueda.resultado import (
     ResultadoBusqueda,
     pasos_a_dataframe,
 )
+from integradora.comparativa.explicacion import REGLAS_POR_ID, explicar
+from integradora.comparativa.tabla import ejecutar_comparativa, tabla_comparativa
 from integradora.datos.cargador import (
     EXTENSIONES_ADMITIDAS,
     cargar_archivo,
@@ -47,6 +60,8 @@ from integradora.datos.modelos import (
     ResultadoCarga,
 )
 from integradora.datos.validador import validar_seleccion
+from integradora.experto.hechos import OPCIONES_META, Hechos, analizar
+from integradora.experto.motor import PRIORIDADES, ResultadoInferencia, inferir
 from integradora.visual.grafo import dibujar_grafo
 from integradora.visual.laberinto import dibujar_laberinto
 
@@ -54,6 +69,8 @@ LOG = logging.getLogger("integradora.app")
 
 # Opción de la lista de archivos cuando no hay ninguno elegido.
 NINGUNO = "(ninguno)"
+# Última pestaña de los resultados, cuando se ejecutan dos o más algoritmos.
+PESTANA_COMPARATIVA = "Comparativa"
 # Las tablas de iteraciones muestran como mucho tantas filas (el algoritmo corre completo).
 MAX_FILAS_TABLA = 500
 # El orden de expansión escrito en texto se acorta con más nodos que estos.
@@ -63,6 +80,28 @@ MAX_NODOS_EN_ORDEN = 200
 MAX_ENTRADAS_IGNORADAS_VISIBLES = 5
 # Aviso de la rama sin ruta cuando el algoritmo no dejó la nota de que no existe.
 AVISO_SIN_RUTA = "No se encontró una ruta del inicio al objetivo."
+
+# Respuestas con las que arrancan las preguntas, y cómo se leen los códigos del motor.
+META_POR_DEFECTO = "menor_costo"
+PRIORIDAD_POR_DEFECTO = "garantia"
+ETIQUETAS_META = {
+    "ruta_cualquiera": "Cualquier ruta",
+    "menos_pasos": "La ruta con menos pasos",
+    "menor_costo": "La ruta de menor costo",
+}
+ETIQUETAS_PRIORIDAD = {"velocidad": "Rapidez", "garantia": "Garantía de ruta óptima"}
+# Lo que la regla marca cuando recomienda un algoritmo que otra regla excluyó.
+SIN_EFECTO = "(sin efecto: el algoritmo quedó excluido)"
+# Sin ningún recomendado: cada situación tiene su propio aviso.
+AVISO_SIN_RECOMENDACION_POR_COSTOS_NEGATIVOS = (
+    "Sin recomendación: con costos negativos ningún algoritmo ofrece la garantía de menor "
+    "costo: UCS, Greedy y A* quedan excluidos; elige uno de los compatibles (BFS y DFS no la "
+    "garantizan)."
+)
+AVISO_SIN_RECOMENDACION = (
+    "Sin recomendación: ninguna regla recomienda un algoritmo para esta combinación (ruta "
+    "cualquiera con garantía); elige uno de los compatibles o cambia la prioridad a rapidez."
+)
 
 # Problemas sobre los que se busca (la optimización tiene su propio flujo).
 ProblemaDeBusqueda = ProblemaGrafo | ProblemaLaberinto
@@ -371,12 +410,212 @@ def opciones_de_algoritmos(
     ]
 
 
-def elegir_algoritmos(archivo: str, opciones: list[str]) -> list[str]:
-    """Casillas de algoritmos (todos marcados al principio), en el orden del registro."""
+def algoritmos_ofrecidos(
+    opciones: list[str], inferencia: ResultadoInferencia | None
+) -> tuple[list[str], list[str]]:
+    """Qué se ofrece y qué va marcado: ``(opciones, por_defecto)``, en el orden del registro.
+
+    Con inferencia se ofrece lo que el motor da por compatible (y que se puede ejecutar), y
+    va marcado lo recomendado: puede no haber ninguno. Sin ella (el motor falló), todo.
+    """
+    if inferencia is None:
+        return opciones, opciones
+    ofrecidos = [nombre for nombre in opciones if nombre in inferencia.compatibles]
+    return ofrecidos, [nombre for nombre in ofrecidos if nombre in inferencia.recomendados]
+
+
+def elegir_algoritmos(archivo: str, opciones: list[str], por_defecto: list[str]) -> list[str]:
+    """Casillas de algoritmos, en el orden del registro.
+
+    Si cambian las opciones o los marcados por defecto (otro objetivo, otra respuesta, la
+    casilla de heurística), la lista vuelve a la nueva recomendación; si no cambian, se
+    conserva lo que el usuario marcó. Streamlit (1.65) no lo hace solo: con una ``key`` la
+    identidad del widget no incluye ``options`` ni ``default``, y la selección vieja se
+    quedaría (e incluso se reasignaría por posición a otras opciones). Por eso se recuerda
+    la última recomendación y, cuando cambia, se asigna la nueva al estado del widget (la vía
+    de Streamlit para cambiar un valor desde el código, que también actualiza lo que ve el
+    usuario). Esa asignación y ``default`` no pueden ir juntos: en esa recarga no se pasa.
+    """
+    clave = f"algoritmos::{archivo}"
+    recomendacion = (tuple(opciones), tuple(por_defecto))
+    cambio = st.session_state.get(f"recomendacion::{archivo}") != recomendacion
+    if cambio:
+        st.session_state[clave] = list(por_defecto)
+        st.session_state[f"recomendacion::{archivo}"] = recomendacion
     elegidos = st.multiselect(
-        "Algoritmos", opciones, default=opciones, key=f"algoritmos::{archivo}"
+        "Algoritmos",
+        opciones,
+        default=None if cambio else por_defecto,
+        key=clave,
+        help="Van marcados los recomendados; puedes cambiarlos.",
     )
     return [nombre for nombre in ALGORITMOS if nombre in elegidos]
+
+
+# ---------------------------------------------------------------------------
+# Sistema experto: información detectada, preguntas y recomendación
+# ---------------------------------------------------------------------------
+
+def hechos_segun_la_casilla(hechos: Hechos, usar_heuristica: bool) -> Hechos:
+    """Los hechos que se le dan al motor: una copia, sin tocar los de ``analizar``.
+
+    Con la casilla desmarcada el problema se trata como un archivo sin h(n): lo que ``analizar``
+    deja vacío en ese caso (que la h corresponda al objetivo y sea admisible) queda vacío.
+    """
+    usados = dict(hechos)
+    if not usar_heuristica:
+        usados.update(
+            heuristica_disponible=False,
+            heuristica_corresponde_al_objetivo=None,
+            heuristica_admisible=None,
+        )
+    return usados
+
+
+def texto_de_hechos(hechos: Hechos) -> str:
+    """``costos ✔, heurística ✘, dirigido ✔``: lo que el motor sabe del problema."""
+    def marca(nombre: str) -> str:
+        return "✔" if hechos.get(nombre) is True else "✘"
+
+    return (
+        f"costos {marca('ponderado')}, heurística {marca('heuristica_disponible')}, "
+        f"dirigido {marca('dirigido')}"
+    )
+
+
+def elegir_usar_heuristica(archivo: str, hechos: Hechos) -> bool:
+    """Casilla para no usar la h(n) del archivo; solo existe si el archivo la declara."""
+    if hechos.get("heuristica_disponible") is not True:
+        return True
+    return st.checkbox(
+        "Usar la heurística h(n) del archivo",
+        value=True,
+        key=f"usar_heuristica::{archivo}",
+        help="Desmárcala para ver qué recomienda el sistema experto sin h(n): "
+        "Greedy y A* quedan excluidos.",
+    )
+
+
+def hacer_preguntas(archivo: str, tipo: str) -> tuple[str, str]:
+    """Las dos preguntas: ``(meta, prioridad)`` con los códigos del motor."""
+    metas = OPCIONES_META[tipo]
+    st.subheader("Preguntas")
+    columna_meta, columna_prioridad = st.columns(2)
+    with columna_meta:
+        meta = st.radio(
+            "¿Qué quieres resolver?",
+            metas,
+            index=metas.index(META_POR_DEFECTO) if META_POR_DEFECTO in metas else 0,
+            format_func=lambda codigo: ETIQUETAS_META.get(codigo, codigo),
+            key=f"meta::{archivo}",
+        )
+    with columna_prioridad:
+        prioridad = st.radio(
+            "¿Prefieres rapidez o garantía de ruta óptima?",
+            PRIORIDADES,
+            index=PRIORIDADES.index(PRIORIDAD_POR_DEFECTO),
+            format_func=lambda codigo: ETIQUETAS_PRIORIDAD.get(codigo, codigo),
+            key=f"prioridad::{archivo}",
+        )
+    return meta, prioridad
+
+
+def consultar_experto(
+    archivo: str, problema: ProblemaDeBusqueda, objetivo: Extremo
+) -> tuple[ResultadoInferencia | None, tuple]:
+    """Información detectada, preguntas y recomendación. Devuelve ``(inferencia, respuestas)``.
+
+    Cada recarga analiza el archivo de nuevo para el objetivo elegido (sin caché: depende del
+    objetivo y es barata). ``respuestas`` es ``(meta, prioridad, usar_heuristica)``, lo que
+    la firma de la ejecución necesita. Si el análisis o el motor fallan, avisa y devuelve
+    ``None`` en lugar de la inferencia.
+    """
+    hechos = None
+    with aislar_fallos("analizar el archivo para el sistema experto"):
+        hechos = analizar(problema, objetivo)
+    if hechos is None:
+        st.caption("Se ofrecen todos los algoritmos que admite el archivo.")
+        return None, (None, None, True)
+
+    # La línea de "Información detectada" se escribe al final, con los hechos tal como los usó
+    # el motor (en un laberinto, con la heurística que deriva R03); la casilla va dentro.
+    informacion = st.container()
+    with informacion:
+        st.subheader("Información detectada")
+        linea = st.empty()
+        usar_heuristica = elegir_usar_heuristica(archivo, hechos)
+    meta, prioridad = hacer_preguntas(archivo, hechos["tipo"])
+
+    usados = hechos_segun_la_casilla(hechos, usar_heuristica)
+    inferencia = None
+    with aislar_fallos("consultar el sistema experto"):
+        inferencia = inferir(usados, meta, prioridad)
+    linea.markdown(texto_de_hechos(inferencia.hechos if inferencia else usados))
+    if inferencia is None:
+        st.caption("Se ofrecen todos los algoritmos que admite el archivo.")
+    else:
+        mostrar_recomendacion(inferencia)
+    return inferencia, (meta, prioridad, usar_heuristica)
+
+
+def _grupo_de_algoritmos(
+    encabezado: str, algoritmos: list[str], advertencias: dict[str, list[str]]
+) -> str:
+    """Un grupo de la recomendación: cada algoritmo con sus advertencias debajo."""
+    lineas = [encabezado, ""]
+    for algoritmo in algoritmos:
+        lineas.append(f"- {markdown_seguro(algoritmo)}")
+        lineas.extend(
+            f"  - Aviso: {markdown_seguro(razon)}" for razon in advertencias.get(algoritmo, [])
+        )
+    return "\n".join(lineas)
+
+
+def mostrar_recomendacion(inferencia: ResultadoInferencia) -> None:
+    """Recomendados, compatibles y excluidos con su razón, y las reglas que lo decidieron."""
+    st.subheader("Recomendación")
+    otros = [nombre for nombre in inferencia.compatibles if nombre not in inferencia.recomendados]
+    for encabezado, algoritmos in (
+        ("**Recomendados** (marcados por defecto)", inferencia.recomendados),
+        ("**Compatibles**", otros),
+    ):
+        if algoritmos:
+            st.markdown(_grupo_de_algoritmos(encabezado, algoritmos, inferencia.advertencias))
+    if inferencia.excluidos:
+        lineas = ["**Excluidos**", ""]
+        lineas.extend(
+            f"- {markdown_seguro(nombre)}: {markdown_seguro(razon)}"
+            for nombre, razon in inferencia.excluidos.items()
+        )
+        st.markdown("\n".join(lineas))
+    if not inferencia.recomendados:
+        sin_garantia = inferencia.hechos.get("costos_no_negativos") is False
+        st.warning(
+            markdown_seguro(
+                AVISO_SIN_RECOMENDACION_POR_COSTOS_NEGATIVOS
+                if sin_garantia
+                else AVISO_SIN_RECOMENDACION
+            )
+        )
+    mostrar_traza(inferencia)
+
+
+def mostrar_traza(inferencia: ResultadoInferencia) -> None:
+    """Las reglas activadas: id, condición, conclusión y razón de cada una."""
+    with st.expander("Reglas activadas"):
+        for traza in inferencia.traza:
+            regla = REGLAS_POR_ID.get(traza.regla_id)
+            recomendados = regla.efecto.recomendados if regla is not None else ()
+            sin_efecto = bool(recomendados) and all(
+                nombre in inferencia.excluidos for nombre in recomendados
+            )
+            marca = f" {SIN_EFECTO}" if sin_efecto else ""
+            st.markdown(
+                f"**{traza.regla_id}**{marca}: "
+                f"SI {markdown_seguro(traza.condicion)}, "
+                f"ENTONCES {markdown_seguro(traza.conclusion)}.  \n"
+                f"Razón: {markdown_seguro(traza.razon)}"
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -386,11 +625,19 @@ def elegir_algoritmos(archivo: str, opciones: list[str]) -> list[str]:
 def ejecutar_algoritmos(
     espacio: EspacioBusqueda, inicio: Extremo, objetivo: Extremo, algoritmos: list[str]
 ) -> dict[str, ResultadoBusqueda | None]:
-    """Corre cada algoritmo por separado; el que falla queda en ``None`` y los demás siguen."""
+    """Corre cada algoritmo por separado; el que falla queda en ``None`` y los demás siguen.
+
+    Con dos o más se usa ``ejecutar_comparativa`` (uno por uno), que además mide el tiempo de
+    cada uno para la pestaña "Comparativa"; con uno solo no hay con qué comparar y se corre
+    directo, sin cronometrar.
+    """
     resultados: dict[str, ResultadoBusqueda | None] = {}
     for nombre in algoritmos:
         try:
-            resultados[nombre] = ALGORITMOS[nombre].funcion(espacio, inicio, objetivo)
+            if len(algoritmos) >= 2:
+                resultados[nombre] = ejecutar_comparativa(espacio, inicio, objetivo, [nombre])[0]
+            else:
+                resultados[nombre] = ALGORITMOS[nombre].funcion(espacio, inicio, objetivo)
         except Exception:
             LOG.exception("Falló el algoritmo %s", nombre)
             resultados[nombre] = None
@@ -494,6 +741,17 @@ def mostrar_algoritmo(
         mostrar_grafica(res, problema, inicio, objetivo)
 
 
+def mostrar_comparativa(
+    resultados: list[ResultadoBusqueda], inferencia: ResultadoInferencia | None
+) -> None:
+    """La tabla comparativa y su explicación, un párrafo por bloque de markdown."""
+    with aislar_fallos("mostrar la tabla comparativa"):
+        st.dataframe(tabla_comparativa(resultados), hide_index=True)
+    with aislar_fallos("explicar la comparativa"):
+        for parrafo in explicar(resultados, inferencia).split("\n\n"):
+            st.markdown(markdown_seguro(parrafo))
+
+
 def mostrar_ultima_ejecucion(
     archivo: str,
     firma: tuple,
@@ -507,11 +765,17 @@ def mostrar_ultima_ejecucion(
     if not ultima or ultima["archivo"] != archivo or ultima["firma"] != firma:
         return
     resultados = ultima["resultados"]
+    # La comparativa solo usa lo que salió bien, y necesita al menos dos resultados.
+    comparables = [res for res in resultados.values() if res is not None]
+    con_comparativa = len(comparables) >= 2
     st.subheader("Resultados")
-    pestanas = st.tabs(list(resultados))
+    pestanas = st.tabs([*resultados, PESTANA_COMPARATIVA] if con_comparativa else list(resultados))
     for pestana, (nombre, res) in zip(pestanas, resultados.items()):
         with pestana:
             mostrar_algoritmo(nombre, res, problema, espacio, inicio, objetivo)
+    if con_comparativa:
+        with pestanas[-1]:
+            mostrar_comparativa(comparables, ultima.get("inferencia"))
 
 
 # ---------------------------------------------------------------------------
@@ -524,8 +788,10 @@ def pantalla_de_busqueda(archivo: str, problema: ProblemaDeBusqueda) -> None:
     inicio, objetivo = elegir_extremos(archivo, problema)
     if isinstance(problema, ProblemaLaberinto):
         mostrar_vista_previa(problema, inicio, objetivo)
+    inferencia, respuestas = consultar_experto(archivo, problema, objetivo)
     opciones = opciones_de_algoritmos(espacio, objetivo, tiene_costos_negativos(problema))
-    algoritmos = elegir_algoritmos(archivo, opciones)
+    opciones, por_defecto = algoritmos_ofrecidos(opciones, inferencia)
+    algoritmos = elegir_algoritmos(archivo, opciones, por_defecto)
 
     incidencias = validar_seleccion(problema, inicio, objetivo)
     mostrar_incidencias(incidencias)
@@ -533,12 +799,14 @@ def pantalla_de_busqueda(archivo: str, problema: ProblemaDeBusqueda) -> None:
         st.warning("Elige al menos un algoritmo para poder ejecutar.")
     bloqueado = not algoritmos or any(i.severidad == "error" for i in incidencias)
 
-    firma = (inicio, objetivo, tuple(algoritmos))
+    # Cambiar una respuesta o la casilla de heurística también deja obsoletos los resultados.
+    firma = (inicio, objetivo, tuple(algoritmos), *respuestas)
     if st.button("Ejecutar", type="primary", disabled=bloqueado) and not bloqueado:
         st.session_state["ultima_ejecucion"] = {
             "archivo": archivo,
             "firma": firma,
             "resultados": ejecutar_algoritmos(espacio, inicio, objetivo, algoritmos),
+            "inferencia": inferencia,
         }
     mostrar_ultima_ejecucion(archivo, firma, problema, espacio, inicio, objetivo)
 

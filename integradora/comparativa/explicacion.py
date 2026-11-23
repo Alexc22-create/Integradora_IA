@@ -37,7 +37,8 @@ SIN_RECOMENDACION = "El sistema experto no recomendó ningún algoritmo para est
 
 _UCS = "UCS"
 _ASTAR = "A*"
-_REGLAS_POR_ID = {regla.id: regla for regla in REGLAS}
+# Pública: la interfaz también la usa para saber qué algoritmos recomienda cada regla de la traza.
+REGLAS_POR_ID = {regla.id: regla for regla in REGLAS}
 
 
 def explicar(
@@ -288,7 +289,7 @@ def _parrafo_de_reglas(
 
     razones_citadas = set()
     for traza in inferencia.traza:
-        regla = _REGLAS_POR_ID.get(traza.regla_id)
+        regla = REGLAS_POR_ID.get(traza.regla_id)
         if regla is not None and set(regla.efecto.recomendados) & set(recomendados):
             frases.append(f"{traza.regla_id}: {traza.razon}")
             razones_citadas.add(traza.razon)

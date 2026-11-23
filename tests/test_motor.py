@@ -558,6 +558,20 @@ def _celdas(fila):
     return re.split(r"(?<!\\)\|", fila)[1:-1]
 
 
+def test_las_razones_que_ve_el_estudiante_dicen_solo_lo_que_es_cierto():
+    # R04 vale también para un laberinto, que no tiene aristas: se mueve de celda en celda.
+    assert "aristas" not in _regla("R04").razon
+    # En un laberinto la h(n) no viene del archivo: la deriva R03 (R07 se aplica igual).
+    assert "del archivo" not in _regla("R07").razon
+    assert "h(n) disponible" in _regla("R07").razon
+    # R06 no inventa que Greedy exija costos >= 0 (con costos negativos corre igual): dice qué
+    # se exige a UCS y A*, y que Greedy se excluye porque no se puede comprobar su h(n).
+    r06 = _regla("R06").razon
+    assert "UCS" in r06 and "A*" in r06 and "Greedy" in r06
+    assert "Greedy no lo exige" in r06 and "admisible" in r06
+    assert "tampoco se usa" not in r06
+
+
 def test_exportar():
     texto = exportar_base_conocimientos()
     assert ENCABEZADO in texto
