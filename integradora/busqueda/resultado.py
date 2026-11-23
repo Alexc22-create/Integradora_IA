@@ -11,6 +11,7 @@ empezar, la reconstrucción de la ruta a partir de los padres, el registro acota
 de los pasos (``RegistroDePasos``) y el cierre del resultado de una búsqueda que
 sí corrió (``resultado_final``).
 """
+import math
 from dataclasses import dataclass, field
 
 import pandas as pd
@@ -75,6 +76,20 @@ _COLUMNAS_UCS = [
     "Mejores costos",
 ]
 
+# Columnas de Greedy (diseño §6.3): las de BFS con la h del nodo actual tras el nodo actual.
+# Sus dos fronteras (``Frontera antes`` y ``Frontera después``) son la cola de prioridad como
+# pares ``(h, nodo)`` ordenados.
+_COLUMNAS_GREEDY = [
+    "Iteración",
+    "Frontera antes",
+    "Nodo actual",
+    "h",
+    "Vecinos",
+    "Agregados",
+    "Frontera después",
+    "Visitados",
+]
+
 # Columnas de la tabla de cada algoritmo, en orden. Cada tarea de algoritmo añade
 # la suya. Un nombre que está en ``_CAMPOS_PASO`` se lee del campo del ``Paso``;
 # cualquier otro nombre se lee de ``Paso.extra`` (con ese mismo nombre como clave, salvo
@@ -83,6 +98,7 @@ COLUMNAS_POR_ALGORITMO: dict[str, list[str]] = {
     "BFS": list(_COLUMNAS_BASE),
     "DFS": list(_COLUMNAS_BASE),
     "UCS": list(_COLUMNAS_UCS),
+    "Greedy": list(_COLUMNAS_GREEDY),
 }
 
 # Columna de la tabla -> campo de ``Paso`` del que se lee.
@@ -191,8 +207,8 @@ def reconstruir_ruta(padre: dict[Estado, Estado | None], objetivo: Estado) -> li
 # completo (la ruta, el costo y los conteos no cambian), pero ya no arma más pasos.
 MAX_PASOS_REGISTRADOS = 2000
 
-# Las notas de UCS por una entrada obsoleta empiezan así. La interfaz las agrupa y las
-# acota porque su número crece con la entrada (``mostrar_notas`` en ``app.py``).
+# Las notas de UCS y de Greedy por una entrada que se ignora empiezan así. La interfaz las
+# agrupa y las acota porque su número crece con la entrada (``mostrar_notas`` en ``app.py``).
 PREFIJO_ENTRADA_IGNORADA = "Entrada ignorada"
 
 # La nota que avisa de que los pasos se recortaron empieza así (ver ``resultado_final``).
@@ -301,8 +317,14 @@ def resultado_final(
 def formatear_numero(valor: float) -> str:
     """Número como se muestra en tablas y notas: ``9.0`` -> ``9``, ``2.5`` -> ``2.5``.
 
-    Es el único lugar que decide cómo se escribe un costo dentro de un texto.
+    Los infinitos se escriben ``∞`` y ``-∞`` (la h de un nodo sin heurística declarada
+    es infinita en Greedy). Es el único lugar que decide cómo se escribe un número
+    dentro de un texto.
     """
+    if valor == math.inf:
+        return "∞"
+    if valor == -math.inf:
+        return "-∞"
     return f"{valor:g}"
 
 
@@ -357,6 +379,11 @@ def pasos_a_dataframe(
     de ``max_filas`` pasos se conservan los primeros ``max_filas`` y el segundo
     valor es ``True`` (la interfaz es quien avisa al usuario). Lanza
     ``ValueError`` si el algoritmo no tiene columnas registradas.
+
+    Un número suelto se deja como número para que su columna siga siendo numérica,
+    salvo que algún valor de la columna sea infinito (la h de un nodo sin heurística
+    en Greedy): una columna con floats y textos mezclados no se puede pasar a Arrow
+    (``st.dataframe``), así que esa columna se escribe entera como texto, con ``∞``.
     """
     if max_filas < 0:
         raise ValueError("max_filas no puede ser negativo.")
@@ -375,4 +402,9 @@ def pasos_a_dataframe(
                 valor = paso.extra.get(_CLAVES_DE_EXTRA.get(columna, columna))
             fila[columna] = _celda(valor, espacio)
         filas.append(fila)
+    for columna in columnas:
+        if any(isinstance(fila[columna], float) and math.isinf(fila[columna]) for fila in filas):
+            for fila in filas:
+                if fila[columna] is not None:  # una celda sin valor sigue vacía
+                    fila[columna] = _texto(fila[columna], espacio)
     return pd.DataFrame(filas, columns=columnas), len(res.pasos) > max_filas

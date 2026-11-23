@@ -12,6 +12,7 @@ from typing import Callable
 
 from integradora.busqueda.bfs import bfs
 from integradora.busqueda.dfs import dfs
+from integradora.busqueda.greedy import greedy
 from integradora.busqueda.resultado import ResultadoBusqueda
 from integradora.busqueda.ucs import ucs
 
@@ -36,4 +37,5 @@ ALGORITMOS: dict[str, Algoritmo] = {
     "BFS": Algoritmo("BFS", bfs, False),
     "DFS": Algoritmo("DFS", dfs, False),
     "UCS": Algoritmo("UCS", ucs, False, True),
+    "Greedy": Algoritmo("Greedy", greedy, True, True),
 }

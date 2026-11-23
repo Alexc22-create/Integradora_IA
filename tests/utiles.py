@@ -1,7 +1,10 @@
 """Ayudas comunes de las pruebas de los algoritmos de búsqueda."""
+import signal
+from contextlib import contextmanager
+
 from integradora.busqueda.espacio import EspacioBusqueda, crear_espacio
 from integradora.datos.cargador import cargar_ejemplo
-from integradora.datos.modelos import ProblemaGrafo, ProblemaLaberinto
+from integradora.datos.modelos import Heuristica, ProblemaGrafo, ProblemaLaberinto
 
 
 def espacio_de_ejemplo(ejemplo: str) -> EspacioBusqueda:
@@ -42,3 +45,59 @@ def espacio_grafo_con_costos(adyacencia: dict[str, dict[str, float]]) -> Espacio
 def espacio_laberinto(matriz: list[list[int]]) -> EspacioBusqueda:
     """Espacio de un laberinto a partir de su matriz (0 libre, 1 pared)."""
     return crear_espacio(ProblemaLaberinto(matriz=matriz))
+
+
+def espacio_grafo_con_heuristica(
+    adyacencia: dict[str, list[str] | dict[str, float]],
+    objetivo: str,
+    valores: dict[str, float],
+    *,
+    dirigido: bool = True,
+) -> EspacioBusqueda:
+    """Espacio de un grafo con la heurística ``valores`` hacia ``objetivo``.
+
+    ``adyacencia`` da, por nodo, un diccionario ``{destino: costo}`` o una lista de
+    destinos (costo 1). ``valores`` puede omitir nodos: un nodo sin valor no tiene h
+    declarada. No valida nada: sirve también para construir a propósito costos negativos.
+    Con ``dirigido=False`` solo cambia la bandera del problema; el espacio usa la
+    adyacencia tal cual, así que las aristas de ida y vuelta hay que darlas completas.
+    """
+    problema = ProblemaGrafo(
+        adyacencia={origen: _con_costos(destinos) for origen, destinos in adyacencia.items()},
+        dirigido=dirigido,
+        ponderado=True,
+        tipo="grafo",
+        heuristica=Heuristica(
+            objetivo=objetivo, valores={nodo: float(valor) for nodo, valor in valores.items()}
+        ),
+    )
+    return crear_espacio(problema)
+
+
+def _con_costos(destinos: list[str] | dict[str, float]) -> dict[str, float]:
+    """``{destino: costo}`` a partir de ese mismo diccionario o de una lista (costo 1)."""
+    if isinstance(destinos, dict):
+        return {destino: float(costo) for destino, costo in destinos.items()}
+    return {destino: 1.0 for destino in destinos}
+
+
+@contextmanager
+def con_limite(segundos: float):
+    """Falla si el bloque tarda más de ``segundos`` (un algoritmo colgado no detiene la suite).
+
+    Usa una señal POSIX; donde no existe (Windows) no pone límite y el bloque corre igual.
+    """
+    if not hasattr(signal, "SIGALRM"):
+        yield
+        return
+
+    def _agotado(numero, marco):
+        raise TimeoutError(f"el bloque tardó más de {segundos} s: ¿se colgó?")
+
+    anterior = signal.signal(signal.SIGALRM, _agotado)
+    signal.setitimer(signal.ITIMER_REAL, segundos)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, anterior)

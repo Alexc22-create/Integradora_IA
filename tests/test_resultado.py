@@ -1,4 +1,6 @@
 """Pruebas de las estructuras de resultado y de la tabla de iteraciones."""
+import math
+
 import pytest
 
 from integradora.busqueda.espacio import crear_espacio
@@ -13,6 +15,7 @@ from integradora.busqueda.resultado import (
     ResultadoBusqueda,
     costo_de_ruta,
     describir_estado,
+    formatear_numero,
     pasos_a_dataframe,
     problemas_de_entrada,
     reconstruir_ruta,
@@ -363,6 +366,107 @@ def test_las_tablas_de_ucs_se_serializan_con_arrow():
     ]
     df, _ = pasos_a_dataframe(_resultado(pasos, algoritmo="UCS"), esp)
     pa.Table.from_pandas(df)  # no debe lanzar
+
+
+COLUMNAS_GREEDY = [
+    "Iteración",
+    "Frontera antes",
+    "Nodo actual",
+    "h",
+    "Vecinos",
+    "Agregados",
+    "Frontera después",
+    "Visitados",
+]
+
+
+def test_columnas_de_greedy():
+    # Las de BFS con la h del nodo actual justo después del nodo actual.
+    assert COLUMNAS_POR_ALGORITMO["Greedy"] == COLUMNAS_GREEDY
+    assert COLUMNAS_GREEDY == COLUMNAS_BFS[:3] + ["h"] + COLUMNAS_BFS[3:]
+    df, _ = pasos_a_dataframe(
+        _resultado([_paso()], algoritmo="Greedy"), _espacio("grafo_extendido.json")
+    )
+    assert list(df.columns) == COLUMNAS_GREEDY
+
+
+def test_greedy_lee_h_de_extra_y_las_fronteras_como_pares_h_nodo():
+    paso = _paso(
+        0,
+        "A",
+        frontera_antes=[(8.0, "A")],
+        frontera_despues=[(4.0, "C"), (10.0, "B")],
+        extra={"h": 8.0},
+    )
+    df, _ = pasos_a_dataframe(
+        _resultado([paso], algoritmo="Greedy"), _espacio("grafo_extendido.json")
+    )
+    fila = df.iloc[0]
+    assert fila["h"] == 8.0 and isinstance(fila["h"], float)
+    assert fila["Frontera antes"] == "[(8, A)]"
+    assert fila["Frontera después"] == "[(4, C), (10, B)]"
+    assert df["h"].dtype == float
+
+
+def test_formatear_numero_de_valores_finitos_no_cambia():
+    assert formatear_numero(9.0) == "9"
+    assert formatear_numero(2.5) == "2.5"
+    assert formatear_numero(0.0) == "0"
+    assert formatear_numero(-3.5) == "-3.5"
+    assert formatear_numero(7) == "7"
+    assert formatear_numero(0.1 + 0.2) == "0.3"
+    assert formatear_numero(1e20) == "1e+20"
+    assert formatear_numero(1234.5) == "1234.5"
+    assert formatear_numero(1e-7) == "1e-07"
+
+
+def test_formatear_numero_escribe_el_infinito_con_su_simbolo():
+    assert formatear_numero(math.inf) == "∞"
+    assert formatear_numero(-math.inf) == "-∞"
+    assert formatear_numero(float("inf")) == "∞"
+    # Lo que no es un infinito se queda como estaba: el NaN sigue siendo "nan".
+    assert formatear_numero(math.nan) == "nan"
+
+
+def test_los_infinitos_dentro_de_listas_tuplas_y_diccionarios_se_muestran_con_su_simbolo():
+    esp = _espacio("grafo_extendido.json")
+    paso = _paso(
+        0,
+        "A",
+        frontera_antes=[(math.inf, "B"), (2.0, "C")],
+        extra={"h": math.inf, "mejor_costo": {"A": -math.inf}},
+    )
+    df, _ = pasos_a_dataframe(_resultado([paso], algoritmo="UCS"), esp)
+    assert df.iloc[0]["Frontera (g, nodo)"] == "[(∞, B), (2, C)]"
+    assert df.iloc[0]["Mejores costos"] == "A: -∞"
+
+
+def test_una_columna_con_un_infinito_pasa_entera_a_texto_y_se_serializa_con_arrow():
+    import pyarrow as pa
+
+    esp = _espacio("grafo_extendido.json")
+    pasos = [
+        _paso(0, "A", extra={"h": 8.0}),
+        _paso(1, "B", extra={"h": math.inf}),
+        _paso(2, "H", extra={"h": 0.5}),
+    ]
+    df, _ = pasos_a_dataframe(_resultado(pasos, algoritmo="Greedy"), esp)
+    # Con floats y textos mezclados en una columna Arrow falla: se escribe toda como texto.
+    assert df["h"].tolist() == ["8", "∞", "0.5"]
+    pa.Table.from_pandas(df)  # no debe lanzar
+
+    # Sin infinitos la columna sigue siendo numérica; las demás columnas no se tocan.
+    df, _ = pasos_a_dataframe(_resultado(pasos[::2], algoritmo="Greedy"), esp)
+    assert df["h"].tolist() == [8.0, 0.5] and df["h"].dtype == float
+    assert df["Iteración"].dtype == int
+
+
+def test_solo_la_columna_con_un_infinito_pasa_a_texto():
+    esp = _espacio("grafo_extendido.json")
+    pasos = [_paso(0, "A", extra={"h": math.inf}), _paso(1, "B", extra={"h": 2.0})]
+    df, _ = pasos_a_dataframe(_resultado(pasos, algoritmo="Greedy"), esp)
+    assert df["h"].tolist() == ["∞", "2"]
+    assert df["Iteración"].tolist() == [0, 1] and df["Iteración"].dtype == int
 
 
 def test_valores_por_defecto_de_los_dataclasses():

@@ -7,9 +7,7 @@ aleatorios) están en ``test_casos_limite_busqueda.py``.
 import dataclasses
 import json
 import random
-import signal
 import time
-from contextlib import contextmanager
 from pathlib import Path
 
 import networkx as nx
@@ -27,6 +25,7 @@ from integradora.busqueda.ucs import ucs
 from integradora.datos.cargador import cargar_ejemplo
 from tests.referencia_clase import ucs_clase
 from tests.utiles import (
+    con_limite,
     espacio_de_ejemplo,
     espacio_grafo,
     espacio_grafo_con_costos,
@@ -48,28 +47,6 @@ NOTA_NEGATIVO = "UCS requiere costos no negativos: la arista {origen} → {desti
 
 # Los dos ciclos de costo negativo con los que se prueba que ``ucs`` nunca se cuelga.
 CICLO_NEGATIVO = {"A": {"B": -1, "C": 4}, "B": {"A": -1}, "C": {}}
-
-
-@contextmanager
-def _con_limite(segundos: float):
-    """Falla si el bloque tarda más de ``segundos`` (un ``ucs`` colgado no detiene la suite).
-
-    Usa una señal POSIX; donde no existe (Windows) no pone límite y el bloque corre igual.
-    """
-    if not hasattr(signal, "SIGALRM"):
-        yield
-        return
-
-    def _agotado(numero, marco):
-        raise TimeoutError(f"el bloque tardó más de {segundos} s: ¿se colgó?")
-
-    anterior = signal.signal(signal.SIGALRM, _agotado)
-    signal.setitimer(signal.ITIMER_REAL, segundos)
-    try:
-        yield
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, anterior)
 
 
 # --- grafo de clase (grafo_costos.json, A → H) ---
@@ -121,7 +98,7 @@ def test_mejores_costos_finales():
 
 def test_costos_cero():
     esp = espacio_grafo_con_costos({"A": {"B": 0}, "B": {"C": 0}, "C": {}})
-    with _con_limite(5):
+    with con_limite(5):
         res = ucs(esp, "A", "C")
     assert res.encontrada is True
     assert res.ruta == ["A", "B", "C"]
@@ -129,7 +106,7 @@ def test_costos_cero():
 
     # Un ciclo de costo cero tampoco da vueltas: 0 + 0 no mejora el costo conocido.
     esp = espacio_grafo_con_costos({"A": {"B": 0}, "B": {"A": 0, "C": 0}, "C": {}})
-    with _con_limite(5):
+    with con_limite(5):
         res = ucs(esp, "A", "C")
     assert res.ruta == ["A", "B", "C"] and res.costo == 0.0
     assert res.generados == 3
@@ -411,7 +388,7 @@ def test_coincide_con_dijkstra_en_todos_los_pares_de_los_ejemplos():
 def test_ciclo_negativo_no_se_cuelga_y_lo_dice():
     esp = espacio_grafo_con_costos(CICLO_NEGATIVO)
     inicio = time.perf_counter()
-    with _con_limite(5):
+    with con_limite(5):
         res = ucs(esp, "A", "C")
     assert time.perf_counter() - inicio < 1
     assert res.encontrada is False
@@ -469,7 +446,7 @@ def test_nunca_se_cuelga_con_ningun_costo():
             }
             for origen in nodos
         }
-        with _con_limite(5):
+        with con_limite(5):
             res = ucs(espacio_grafo_con_costos(adyacencia), nodos[0], nodos[-1])
         donde = f"semilla {semilla}"
         if res.encontrada:
@@ -595,7 +572,7 @@ def test_cadena_de_2000_nodos_con_registro_completo():
     # El límite de nodos de la aplicación: cada paso guarda su mapa de mejores costos.
     n = 2000
     adyacencia = {f"N{i}": ({f"N{i + 1}": 1} if i < n - 1 else {}) for i in range(n)}
-    with _con_limite(30):
+    with con_limite(30):
         res = ucs(espacio_grafo_con_costos(adyacencia), "N0", f"N{n - 1}")
     assert res.encontrada is True
     assert res.costo == float(n - 1)
