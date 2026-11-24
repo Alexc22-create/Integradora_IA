@@ -46,6 +46,16 @@ def test_paisaje_estados_y_n():
     assert decimal.estados == [0.0, 0.1, 0.2, 0.3]  # sin 0.30000000000000004
 
 
+def test_paisaje_con_paso_diminuto_no_junta_estados():
+    from integradora.datos.modelos import ProblemaPaisaje
+
+    problema = ProblemaPaisaje(0.0, 4e-300, 1e-300, [1, 2, 3, 4, 5])
+    estados = problema.estados
+    assert len(set(estados)) == 5 and estados == sorted(estados)
+    grande = ProblemaPaisaje(1e6, 1e6 + 2, 1.0, [1, 2, 3])
+    assert grande.estados == [1e6, 1e6 + 1, 1e6 + 2]
+
+
 def test_es_simetrico():
     simetrico = ProblemaGrafo({"A": {"B": 2.0}, "B": {"A": 2.0}}, False, True, "grafo")
     assert simetrico.es_simetrico

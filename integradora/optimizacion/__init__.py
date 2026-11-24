@@ -1,1 +1,1 @@
-"""Optimización: expresiones matemáticas seguras y (más adelante) el algoritmo genético."""
+"""Optimización: expresiones matemáticas seguras, Hill Climbing y algoritmo genético."""

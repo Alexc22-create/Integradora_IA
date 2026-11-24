@@ -194,8 +194,10 @@ class ProblemaPaisaje:
 
     @property
     def estados(self) -> list[float]:
-        """Los valores de ``x``, redondeados para no arrastrar error de coma flotante."""
-        return [round(self.dominio_min + i * self.paso, 10) for i in range(self.n)]
+        """Los valores de ``x``, con 15 cifras significativas para no arrastrar el error de
+        coma flotante (``0.1 + 0.1 + 0.1`` valdría ``0.30000000000000004``) ni juntar
+        estados cuando el paso es muy pequeño."""
+        return [float(f"{self.dominio_min + i * self.paso:.15g}") for i in range(self.n)]
 
 
 def estados_esperados(minimo: float, maximo: float, paso: float) -> float:
