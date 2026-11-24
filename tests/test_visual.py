@@ -25,6 +25,7 @@ from integradora.datos.modelos import Heuristica, ProblemaGrafo, ProblemaLaberin
 from integradora.visual import estilo
 from integradora.visual import comparativa as modulo_comparativa
 from integradora.visual import grafo as modulo_grafo
+from integradora.visual import optimizacion as modulo_optimizacion
 from integradora.visual import laberinto as modulo_laberinto
 from integradora.visual.comparativa import dibujar_desempeno
 from integradora.visual.estilo import (
@@ -948,7 +949,7 @@ def test_texto_seguro_con_lo_que_no_es_texto():
 # ``Patch`` es donde la leyenda recibe su texto (``fig.legend`` solo recibe las muestras).
 _LLAMADAS_CON_TEXTO = {
     "text", "set_title", "suptitle", "annotate", "Patch", "draw_networkx_labels",
-    "draw_networkx_edge_labels", "set_xticklabels", "set_ylabel",
+    "draw_networkx_edge_labels", "set_xticklabels", "set_ylabel", "set_xlabel", "set_label",
 }
 
 
@@ -956,7 +957,7 @@ def test_todo_texto_que_llega_a_matplotlib_pasa_por_texto_seguro():
     """Guarda contra un ``ax.text``, título, leyenda o etiqueta nuevos que se olviden de
     ``texto_seguro``: cada llamada que crea un texto debe nombrarla entre sus argumentos."""
     encontradas, sin_proteger = [], []
-    for modulo in (modulo_grafo, modulo_laberinto, modulo_comparativa, estilo):
+    for modulo in (modulo_grafo, modulo_laberinto, modulo_comparativa, modulo_optimizacion, estilo):
         arbol = ast.parse(Path(modulo.__file__).read_text(encoding="utf-8"))
         for nodo in ast.walk(arbol):
             if not isinstance(nodo, ast.Call):

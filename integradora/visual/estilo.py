@@ -27,6 +27,12 @@ COLORES_ALGORITMO = {
 }
 COLOR_ALGORITMO_DESCONOCIDO = "#999999"
 
+# Gráficas del algoritmo genético (misma paleta de Okabe e Ito): el mejor individuo en
+# bermellón, el promedio en azul, la población final en blanco con borde y el paisaje en gris.
+COLOR_MEJOR = "#D55E00"
+COLOR_PROMEDIO = "#0072B2"
+COLOR_PAISAJE = "#b8c4d6"
+
 # Laberinto.
 COLOR_LIBRE = "white"
 COLOR_PARED = "#2b2b2b"
