@@ -152,3 +152,101 @@ def test_crear_espacio_rechaza_un_problema_de_optimizacion():
     problema = cargar_ejemplo("optimizacion_funcion.json").problema
     with pytest.raises(TypeError, match="ProblemaOptimizacion"):
         crear_espacio(problema)
+
+
+# ---------------------------------------------------------------------------
+# Laberinto con movimientos autorizados (4 u 8) y costo por movimiento (manual)
+# ---------------------------------------------------------------------------
+
+LIBRE_3X3 = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
+
+
+def _laberinto(matriz=LIBRE_3X3, **opciones):
+    return crear_espacio(ProblemaLaberinto(matriz=matriz, **opciones))
+
+
+def test_default_sigue_igual():
+    problema = ProblemaLaberinto(matriz=LIBRE_3X3)
+    assert (problema.movimientos, problema.costo_movimiento, problema.costo_diagonal) == (4, 1.0, None)
+    esp = crear_espacio(problema)
+    assert esp.vecinos((1, 1)) == [((0, 1), 1.0), ((2, 1), 1.0), ((1, 0), 1.0), ((1, 2), 1.0)]
+    assert esp.ponderado is False
+    assert esp.heuristica((0, 0), (2, 2)) == 4.0  # Manhattan
+    # Las tablas de clase no cambian: el laberinto de clase sigue con 4 movimientos de costo 1.
+    clase = cargar_ejemplo("laberinto_clase.json").problema
+    assert (clase.movimientos, clase.costo_movimiento, clase.costo_diagonal) == (4, 1.0, None)
+
+
+def test_orden_de_movimientos():
+    esp = _laberinto(movimientos=8)
+    # Arriba, abajo, izquierda, derecha y luego las diagonales: arriba-izq., arriba-der.,
+    # abajo-izq., abajo-der.
+    assert [v for v, _ in esp.vecinos((1, 1))] == [
+        (0, 1), (2, 1), (1, 0), (1, 2), (0, 0), (0, 2), (2, 0), (2, 2),
+    ]
+    # En una esquina solo quedan los movimientos que no se salen de la matriz.
+    assert [v for v, _ in esp.vecinos((0, 0))] == [(1, 0), (0, 1), (1, 1)]
+
+
+def test_ocho_movimientos_acorta_la_ruta():
+    from integradora.busqueda.bfs import bfs
+    from integradora.busqueda.ucs import ucs
+
+    con_4 = ucs(_laberinto(), (0, 0), (2, 2))
+    con_8 = ucs(_laberinto(movimientos=8), (0, 0), (2, 2))
+    assert con_4.costo == 4.0 and len(con_4.ruta) == 5
+    assert con_8.costo == 2.0 and con_8.ruta == [(0, 0), (1, 1), (2, 2)]
+    assert bfs(_laberinto(movimientos=8), (0, 0), (2, 2)).ruta == con_8.ruta
+
+
+def test_costo_por_movimiento_escala_el_costo():
+    from integradora.busqueda.ucs import ucs
+
+    esp = _laberinto(costo_movimiento=2.5)
+    assert all(costo == 2.5 for _, costo in esp.vecinos((1, 1)))
+    res = ucs(esp, (0, 0), (2, 2))
+    assert res.costo == 2.5 * (len(res.ruta) - 1) == 10.0
+    # Escalar todos los costos por igual no vuelve ponderado el laberinto (BFS sigue siendo óptimo).
+    assert esp.ponderado is False
+
+
+def test_costo_diagonal_propio():
+    from integradora.busqueda.ucs import ucs
+
+    barata = _laberinto(movimientos=8, costo_diagonal=1.5)
+    assert dict(barata.vecinos((1, 1)))[(0, 0)] == 1.5
+    assert dict(barata.vecinos((1, 1)))[(0, 1)] == 1.0
+    assert ucs(barata, (0, 0), (2, 2)).costo == 3.0  # dos diagonales
+    cara = _laberinto(movimientos=8, costo_diagonal=3.0)
+    assert ucs(cara, (0, 0), (2, 2)).costo == 4.0  # conviene ir en horizontal y vertical
+    # Con un costo distinto por tipo de movimiento ya no es uniforme.
+    assert barata.ponderado is True
+    # Sin costo_diagonal la diagonal cuesta lo mismo que un movimiento recto.
+    asi = _laberinto(movimientos=8, costo_movimiento=2.0)
+    assert dict(asi.vecinos((1, 1)))[(2, 2)] == 2.0 and asi.ponderado is False
+
+
+def test_la_diagonal_puede_pasar_entre_dos_paredes():
+    # No se exige "no cortar esquinas": decisión documentada del proyecto.
+    esp = _laberinto([[0, 1], [1, 0]], movimientos=8)
+    assert esp.vecinos((0, 0)) == [((1, 1), 1.0)]
+    assert _laberinto([[0, 1], [1, 0]]).vecinos((0, 0)) == []  # con 4 movimientos queda aislada
+
+
+def test_la_diagonal_no_entra_a_paredes_ni_sale_de_la_matriz():
+    esp = _laberinto([[0, 0], [0, 1]], movimientos=8)
+    assert [v for v, _ in esp.vecinos((0, 0))] == [(1, 0), (0, 1)]
+    assert esp.vecinos((1, 1)) == []  # una pared no tiene vecinos
+
+
+def test_heuristica_con_costo_minimo_y_distancia_del_movimiento():
+    # 4 movimientos: costo mínimo × Manhattan; 8 movimientos: costo mínimo × Chebyshev.
+    assert _laberinto(costo_movimiento=2.0).heuristica((0, 0), (2, 1)) == 6.0
+    assert _laberinto(movimientos=8).heuristica((0, 0), (2, 1)) == 2.0
+    # El costo mínimo permitido es el de la diagonal si es menor...
+    assert _laberinto(movimientos=8, costo_movimiento=2.0, costo_diagonal=1.0).heuristica(
+        (0, 0), (2, 1)
+    ) == 2.0
+    # ...y la diagonal no cuenta si solo hay 4 movimientos.
+    assert _laberinto(costo_movimiento=2.0, costo_diagonal=0.5).heuristica((0, 0), (2, 1)) == 6.0
+    assert _laberinto(costo_movimiento=0.0).heuristica((0, 0), (2, 1)) == 0.0

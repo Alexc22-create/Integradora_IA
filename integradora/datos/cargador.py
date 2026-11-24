@@ -12,7 +12,7 @@ validador; aquí se importan (``detectar_formato`` y ``Formato`` se reexportan).
 import json
 import math
 from pathlib import Path, PurePath
-from typing import Callable
+from typing import Callable, Literal
 
 from integradora.datos.modelos import (
     ProblemaPaisaje,
@@ -618,11 +618,57 @@ def _construir_laberinto(lector: _Lector, datos: dict) -> ProblemaLaberinto | No
                 )
                 return None
         matriz.append(list(fila))
+    movimientos = _leer_movimientos(lector, datos)
+    costo_movimiento = _leer_costo_de_movimiento(lector, datos, "costo_movimiento")
+    costo_diagonal = _leer_costo_de_movimiento(lector, datos, "costo_diagonal")
+    if lector.hay_errores:
+        return None
+    if costo_diagonal is not None and movimientos == 4:
+        lector.advertencia(
+            "costo_diagonal",
+            "Con 4 movimientos no hay diagonales: el campo 'costo_diagonal' se ignora.",
+        )
+        costo_diagonal = None
     return ProblemaLaberinto(
         matriz=matriz,
         inicio=_leer_celda(lector, datos, "inicio"),
         objetivo=_leer_celda(lector, datos, "objetivo"),
+        movimientos=movimientos,
+        costo_movimiento=1.0 if costo_movimiento is None else costo_movimiento,
+        costo_diagonal=costo_diagonal,
     )
+
+
+def _leer_movimientos(lector: _Lector, datos: dict) -> Literal[4, 8]:
+    """Los movimientos autorizados del laberinto (4 u 8); 4 si no se declaran."""
+    if "movimientos" not in datos:
+        return 4
+    crudo = datos["movimientos"]
+    entero = _entero(crudo)
+    if entero not in (4, 8):
+        lector.error(
+            "movimientos",
+            f"El campo 'movimientos' vale {resumir(crudo)} y debe ser 4 u 8.",
+            "Usa 4 para arriba, abajo, izquierda y derecha, u 8 para añadir las diagonales.",
+        )
+        return 4
+    return entero  # type: ignore[return-value]
+
+
+def _leer_costo_de_movimiento(lector: _Lector, datos: dict, campo: str) -> float | None:
+    """Costo de un movimiento (número finito ≥ 0); ``None`` si el campo no está."""
+    if campo not in datos:
+        return None
+    crudo = datos[campo]
+    numero = _numero(crudo)
+    if numero is None or numero < 0:
+        lector.error(
+            campo,
+            f"El campo '{campo}' vale {resumir(crudo)} y debe ser un número mayor o igual a 0.",
+            "Escribe el costo de cada movimiento, por ejemplo 1.",
+        )
+        return None
+    return numero
 
 
 def _leer_variable(lector: _Lector, nombre: str, crudo: object) -> Variable | None:

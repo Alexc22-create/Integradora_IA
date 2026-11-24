@@ -53,13 +53,14 @@ def analizar(problema: Problema, objetivo: Estado | None = None) -> Hechos:
     if isinstance(problema, ProblemaGrafo):
         return _hechos_de_grafo(problema, objetivo)
     if isinstance(problema, ProblemaLaberinto):
+        espacio = crear_espacio(problema)
         return _hechos(
             "laberinto",
             dirigido=False,
-            ponderado=False,
+            ponderado=espacio.ponderado,  # solo si recto y diagonal cuestan distinto
             costos_no_negativos=True,
             heuristica_disponible=False,
-            n_nodos=len(crear_espacio(problema).estados()),
+            n_nodos=len(espacio.estados()),
         )
     if isinstance(problema, ProblemaOptimizacion):
         return _hechos("optimizacion")

@@ -56,7 +56,12 @@ MAX_EVALUACIONES = 1_000_000
 MAX_ESTADOS = 100_000  # estados de un paisaje discreto
 
 # Claves que puede traer un laberinto (solo o en formato extendido).
-_CLAVES_LABERINTO = frozenset({"laberinto", "inicio", "objetivo", "tipo"})
+_CLAVES_LABERINTO = frozenset(
+    {
+        "laberinto", "inicio", "objetivo", "tipo",
+        "movimientos", "costo_movimiento", "costo_diagonal",
+    }
+)
 
 # Cuántos ejemplos concretos se citan en un mensaje agrupado.
 _MAX_EJEMPLOS = 5

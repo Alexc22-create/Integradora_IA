@@ -1,0 +1,14 @@
+{
+  "laberinto": [
+    [0, 0, 1, 0, 0],
+    [1, 0, 1, 0, 1],
+    [0, 0, 0, 0, 0],
+    [0, 1, 1, 1, 0],
+    [0, 0, 0, 0, 0]
+  ],
+  "inicio": [0, 0],
+  "objetivo": [4, 4],
+  "movimientos": 8,
+  "costo_movimiento": 1,
+  "costo_diagonal": 1.5
+}

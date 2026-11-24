@@ -139,3 +139,40 @@ def test_es_admisible_sin_resultado_cuando_no_se_puede_verificar():
 def test_solo_aceptan_grafos(funcion):
     with pytest.raises(TypeError, match="grafo"):
         funcion(ProblemaLaberinto(matriz=[[0, 0]]), "A")
+
+
+# --- laberinto con 8 movimientos: la heurística hacia el objetivo nunca sobreestima ---
+
+
+def _laberinto_aleatorio(semilla: int) -> ProblemaLaberinto:
+    azar = random.Random(semilla)
+    filas, columnas = azar.randint(2, 6), azar.randint(2, 6)
+    matriz = [[int(azar.random() < 0.3) for _ in range(columnas)] for _ in range(filas)]
+    return ProblemaLaberinto(
+        matriz=matriz,
+        movimientos=azar.choice([4, 8]),
+        costo_movimiento=azar.choice([0.0, 1.0, 2.5]),
+        costo_diagonal=azar.choice([None, 0.0, 1.0, 1.4, 3.0]),
+    )
+
+
+def test_heuristica_chebyshev_admisible():
+    from integradora.busqueda.espacio import crear_espacio
+    from integradora.busqueda.ucs import ucs
+
+    revisados = ocho = 0
+    for semilla in range(150):
+        problema = _laberinto_aleatorio(semilla)
+        esp = crear_espacio(problema)
+        celdas = esp.estados()
+        for inicio in celdas:
+            for objetivo in celdas:
+                real = ucs(esp, inicio, objetivo).costo
+                if real is None:
+                    continue  # sin ruta: nada que sobreestimar
+                assert esp.heuristica(inicio, objetivo) <= real + 1e-9, (
+                    f"semilla {semilla}: {inicio} -> {objetivo}"
+                )
+                revisados += 1
+                ocho += problema.movimientos == 8
+    assert revisados > 1000 and ocho > 300  # la propiedad se ejerció con ambos tipos

@@ -463,6 +463,10 @@ def test_sin_archivo_muestra_ayuda():
         ("grafo_costos.json", "Grafo no dirigido con costos: 8 nodos y 10 aristas."),
         ("arbol_dirigido.json", "Árbol dirigido sin costos: 4 nodos y 3 aristas."),
         ("laberinto_clase.json", "Laberinto de 10 filas por 12 columnas."),
+        (
+            "laberinto_8_movimientos.json",
+            "Laberinto de 5 filas por 5 columnas, con 8 movimientos (recto 1, diagonal 1.5).",
+        ),
     ],
 )
 def test_el_resumen_dice_que_se_detecto(archivo, descripcion):
@@ -2194,3 +2198,21 @@ def test_cada_ejemplo_con_cada_meta_y_prioridad_se_recomienda_y_se_ejecuta_sin_f
             assert len(at.error) == 0, donde
             hay_comparativa = PESTANA_COMPARATIVA in etiquetas_de_pestanas(at)
             assert hay_comparativa == (len(marcados) >= 2), donde
+
+
+def test_el_laberinto_de_8_movimientos_corre_con_todos_los_algoritmos_y_a_estrella_iguala_a_ucs():
+    at = nueva_app()
+    elegir_archivo(at, "laberinto_8_movimientos.json")
+    clave = "algoritmos::laberinto_8_movimientos.json"
+    assert at.multiselect(key=clave).options == ["BFS", "DFS", "UCS", "Greedy", "A*"]
+    elegir_todos(at, "laberinto_8_movimientos.json")
+    ejecutar(at)
+    assert not at.exception
+    assert len(at.error) == 0
+    costos = {}
+    for nombre, pestana in zip(("UCS", "A*"), (at.tabs[2], at.tabs[4])):
+        (ruta,) = [exito.value for exito in pestana.success]
+        assert ruta.startswith("Ruta: (0, 0) → ") and ruta.endswith(" → (4, 4)")
+        (costo,) = [t for t in valores(pestana.markdown) if t.startswith("**Costo:**")]
+        costos[nombre] = costo.split(" · ")[0]
+    assert costos["UCS"] == costos["A*"]  # la h del laberinto de 8 movimientos es admisible

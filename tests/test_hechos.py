@@ -186,3 +186,12 @@ def test_analizar_un_grafo_grande_es_rapido():
         hechos = analizar(problema, "N0")
     assert hechos["n_nodos"] == 2000
     assert hechos["heuristica_admisible"] is True
+
+
+def test_hechos_laberinto_con_costo_distinto_en_la_diagonal_es_ponderado():
+    problema = cargar_ejemplo("laberinto_8_movimientos.json").problema
+    assert analizar(problema, (0, 0))["ponderado"] is True
+    # Escalar todos los movimientos por igual no lo vuelve ponderado.
+    problema.costo_diagonal = None
+    problema.costo_movimiento = 2.0
+    assert analizar(problema, (0, 0))["ponderado"] is False

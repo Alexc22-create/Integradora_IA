@@ -130,11 +130,26 @@ class ProblemaGrafo:
 
 @dataclass
 class ProblemaLaberinto:
-    """Laberinto como matriz de enteros con inicio y objetivo opcionales."""
+    """Laberinto como matriz de enteros con inicio y objetivo opcionales.
+
+    ``movimientos`` son los desplazamientos autorizados: 4 (arriba, abajo, izquierda,
+    derecha) u 8 (más las cuatro diagonales). Cada movimiento recto cuesta
+    ``costo_movimiento`` y cada diagonal ``costo_diagonal`` (``None``: lo mismo que el recto).
+    Una diagonal puede pasar entre dos paredes que se tocan por la esquina: no se exige
+    "no cortar esquinas".
+    """
 
     matriz: list[list[int]]
     inicio: tuple[int, int] | None = None
     objetivo: tuple[int, int] | None = None
+    movimientos: Literal[4, 8] = 4
+    costo_movimiento: float = 1.0
+    costo_diagonal: float | None = None
+
+    @property
+    def costo_de_diagonal(self) -> float:
+        """Lo que cuesta un movimiento diagonal: ``costo_diagonal`` o, si no hay, el recto."""
+        return self.costo_movimiento if self.costo_diagonal is None else self.costo_diagonal
 
 
 @dataclass

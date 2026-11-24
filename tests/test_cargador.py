@@ -573,3 +573,65 @@ def test_tipo_arbol_declarado_correcto_y_tipo_grafo_declarado():
     assert arbol.ok and arbol.problema.tipo == "arbol"
     # declarar "grafo" no obliga a nada: el tipo se sigue detectando
     assert cargar_texto('{"tipo": "grafo", "grafo": {"A": ["B"], "B": ["A"]}}').ok
+
+
+# --- laberinto: movimientos autorizados y costo por movimiento (manual) ---
+
+
+def test_json_con_movimientos_y_costo():
+    texto = (
+        '{"laberinto": [[0, 0], [0, 0]], "inicio": [0, 0], "objetivo": [1, 1],'
+        ' "movimientos": 8, "costo_movimiento": 2, "costo_diagonal": 3.5}'
+    )
+    resultado = cargar_texto(texto)
+    assert resultado.ok and not _errores(resultado)
+    problema = resultado.problema
+    assert (problema.movimientos, problema.costo_movimiento, problema.costo_diagonal) == (8, 2.0, 3.5)
+    assert problema.inicio == (0, 0) and problema.objetivo == (1, 1)
+    assert detectar_formato({"laberinto": [[0, 1]], "movimientos": 8}) == "laberinto"
+
+
+def test_json_sin_movimientos_usa_los_valores_de_clase():
+    problema = cargar_texto('{"laberinto": [[0, 0]]}').problema
+    assert (problema.movimientos, problema.costo_movimiento, problema.costo_diagonal) == (4, 1.0, None)
+
+
+def test_movimientos_a_cuatro_se_acepta_igual_que_como_numero_entero_decimal():
+    assert cargar_texto('{"laberinto": [[0]], "movimientos": 4}').problema.movimientos == 4
+    assert cargar_texto('{"laberinto": [[0]], "movimientos": 8.0}').problema.movimientos == 8
+
+
+@pytest.mark.parametrize(
+    "extra, campo",
+    [
+        ('"movimientos": 6', "movimientos"),
+        ('"movimientos": 0', "movimientos"),
+        ('"movimientos": "8"', "movimientos"),
+        ('"movimientos": true', "movimientos"),
+        ('"movimientos": 4.5', "movimientos"),
+        ('"movimientos": null', "movimientos"),
+        ('"costo_movimiento": -1', "costo_movimiento"),
+        ('"costo_movimiento": "2"', "costo_movimiento"),
+        ('"costo_movimiento": true', "costo_movimiento"),
+        ('"costo_movimiento": null', "costo_movimiento"),
+        ('"movimientos": 8, "costo_diagonal": -0.5', "costo_diagonal"),
+        ('"movimientos": 8, "costo_diagonal": "x"', "costo_diagonal"),
+    ],
+)
+def test_costo_negativo_o_movimientos_invalidos_son_error(extra, campo):
+    resultado = cargar_texto('{"laberinto": [[0, 0], [0, 0]], ' + extra + "}")
+    assert resultado.ok is False and resultado.problema is None
+    errores = _errores(resultado)
+    assert errores and errores[0].ubicacion == campo
+
+
+def test_costo_diagonal_con_cuatro_movimientos_se_ignora_con_aviso():
+    resultado = cargar_texto('{"laberinto": [[0, 0]], "costo_diagonal": 2}')
+    assert resultado.ok and resultado.problema.costo_diagonal is None
+    assert [a.ubicacion for a in _advertencias(resultado)] == ["costo_diagonal"]
+
+
+def test_un_costo_infinito_en_el_laberinto_no_se_acepta():
+    # 1e999 lo rechaza ya el lector de archivos (no es un número finito).
+    resultado = cargar_texto('{"laberinto": [[0, 0]], "costo_movimiento": 1e999}')
+    assert resultado.ok is False and resultado.problema is None and _errores(resultado)

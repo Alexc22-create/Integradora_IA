@@ -16,6 +16,10 @@ Estado = str | tuple[int, int]
 # Movimientos del laberinto, en el orden de clase: arriba, abajo, izquierda, derecha.
 _MOVIMIENTOS = ((-1, 0), (1, 0), (0, -1), (0, 1))
 
+# Los de 8 movimientos añaden, tras los anteriores: arriba-izquierda, arriba-derecha,
+# abajo-izquierda y abajo-derecha.
+_DIAGONALES = ((-1, -1), (-1, 1), (1, -1), (1, 1))
+
 # Valor de una celda libre en la matriz del laberinto (1 es una pared).
 _LIBRE = 0
 
@@ -80,11 +84,25 @@ class EspacioGrafo:
 
 
 class EspacioLaberinto:
-    """Espacio de búsqueda sobre una matriz: 4 movimientos de costo 1."""
+    """Espacio de búsqueda sobre una matriz: 4 u 8 movimientos, cada uno con su costo.
+
+    Con 8 movimientos una diagonal puede pasar entre dos paredes que se tocan por la
+    esquina (no se exige "no cortar esquinas"); sí se exige que la celda de llegada sea libre.
+    """
 
     def __init__(self, problema: ProblemaLaberinto) -> None:
         self._matriz = problema.matriz
-        self.ponderado: bool = False
+        recto = problema.costo_movimiento
+        diagonal = problema.costo_de_diagonal
+        self._ocho = problema.movimientos == 8
+        self._movimientos = [(d_fila, d_columna, recto) for d_fila, d_columna in _MOVIMIENTOS]
+        if self._ocho:
+            self._movimientos += [(d_fila, d_columna, diagonal) for d_fila, d_columna in _DIAGONALES]
+        # El costo más bajo con el que se puede avanzar una celda: acota la heurística.
+        self._costo_minimo = min(recto, diagonal) if self._ocho else recto
+        # Solo es ponderado si no todos los movimientos cuestan lo mismo: escalar todos por
+        # igual no cambia cuál es la ruta más corta (BFS sigue siendo óptimo).
+        self.ponderado: bool = self._ocho and diagonal != recto
 
     def _es_libre(self, fila: int, columna: int) -> bool:
         """La celda está dentro de la matriz y no es una pared."""
@@ -95,7 +113,7 @@ class EspacioLaberinto:
         )
 
     def vecinos(self, estado: Estado) -> list[tuple[Estado, float]]:
-        """Celdas libres contiguas (arriba, abajo, izquierda, derecha), costo 1.
+        """Celdas libres a un movimiento (arriba, abajo, izquierda, derecha y, con 8, las diagonales).
 
         Las paredes y las celdas fuera de la matriz se omiten. Una pared o una
         celda fuera de la matriz no tiene vecinos.
@@ -104,17 +122,25 @@ class EspacioLaberinto:
         if not self._es_libre(fila, columna):
             return []
         return [
-            ((fila + d_fila, columna + d_columna), 1.0)
-            for d_fila, d_columna in _MOVIMIENTOS
+            ((fila + d_fila, columna + d_columna), costo)
+            for d_fila, d_columna, costo in self._movimientos
             if self._es_libre(fila + d_fila, columna + d_columna)
         ]
 
     def heuristica(self, estado: Estado, objetivo: Estado) -> float | None:
-        """Distancia Manhattan, que nunca sobreestima con 4 movimientos de costo 1."""
-        return float(abs(estado[0] - objetivo[0]) + abs(estado[1] - objetivo[1]))
+        """Costo mínimo por movimiento × distancia en movimientos; nunca sobreestima.
+
+        La distancia es la Manhattan con 4 movimientos y la Chebyshev con 8 (una diagonal
+        avanza una fila y una columna a la vez). Cualquier ruta necesita al menos esos
+        movimientos y cada uno cuesta al menos ``costo_minimo``.
+        """
+        d_fila = abs(estado[0] - objetivo[0])
+        d_columna = abs(estado[1] - objetivo[1])
+        pasos = max(d_fila, d_columna) if self._ocho else d_fila + d_columna
+        return float(self._costo_minimo * pasos)
 
     def tiene_heuristica(self, objetivo: Estado) -> bool:
-        """En un laberinto siempre hay distancia Manhattan hacia cualquier celda."""
+        """En un laberinto siempre hay distancia hacia cualquier celda."""
         return True
 
     def nombre(self, estado: Estado) -> str:

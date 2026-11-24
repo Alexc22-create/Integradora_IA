@@ -283,7 +283,15 @@ def describir_problema(problema: Problema) -> str:
     if isinstance(problema, ProblemaLaberinto):
         ancho = max((len(fila) for fila in problema.matriz), default=0)
         filas = _plural(len(problema.matriz), "fila", "filas")
-        return f"Laberinto de {filas} por {_plural(ancho, 'columna', 'columnas')}."
+        texto = f"Laberinto de {filas} por {_plural(ancho, 'columna', 'columnas')}"
+        recto, diagonal = problema.costo_movimiento, problema.costo_de_diagonal
+        if problema.movimientos == 8 and diagonal != recto:
+            texto += f", con 8 movimientos (recto {recto:g}, diagonal {diagonal:g})"
+        elif problema.movimientos == 8:
+            texto += ", con 8 movimientos" + (f" de costo {recto:g}" if recto != 1 else "")
+        elif recto != 1:
+            texto += f", con costo {recto:g} por movimiento"
+        return texto + "."
     if isinstance(problema, ProblemaPaisaje):
         estados = _plural(problema.n, "estado", "estados")
         return (
