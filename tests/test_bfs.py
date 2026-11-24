@@ -20,9 +20,10 @@ from tests.utiles import espacio_grafo as _espacio_grafo
 EJEMPLOS = Path(__file__).resolve().parent.parent / "ejemplos"
 
 COLUMNAS_BFS = [
-    "Iteración",
+    "Paso",
     "Frontera antes",
-    "Nodo actual",
+    "Nodo extraído",
+    "Padre",
     "Vecinos",
     "Agregados",
     "Frontera después",
@@ -51,7 +52,7 @@ def test_tabla():
     assert list(tabla.columns) == COLUMNAS_BFS
     primera = tabla.iloc[0]
     assert primera["Frontera antes"] == "[A]"
-    assert primera["Nodo actual"] == "A"
+    assert primera["Nodo extraído"] == "A"
     assert primera["Agregados"] == "[B, C]"
     assert len(tabla) == 8
 
@@ -107,7 +108,7 @@ def test_golden_laberinto_notas():
     assert res.pasos[0].actual == (0, 0)
     assert res.pasos[0].agregados == [(0, 1)]
     tabla, _ = pasos_a_dataframe(res, esp)
-    assert tabla.iloc[0]["Nodo actual"] == "(0, 0)"
+    assert tabla.iloc[0]["Nodo extraído"] == "(0, 0)"
     assert tabla.iloc[0]["Agregados"] == "[(0, 1)]"
 
 
@@ -193,13 +194,13 @@ def test_tabla_igual_a_clase(inicio, objetivo):
     for i, esperada in enumerate(filas_clase):
         obtenida = tabla.iloc[i]
         # La fila del objetivo se compara solo hasta extraer: el notebook sale antes de expandir.
-        columnas = ["Frontera antes", "Nodo actual"]
-        if esperada["Nodo actual"] != objetivo:
+        columnas = ["Frontera antes", "Nodo extraído"]
+        if esperada["Nodo extraído"] != objetivo:
             columnas += ["Vecinos", "Agregados", "Frontera después"]
         for columna in columnas:
             assert obtenida[columna] == esperada[columna], f"fila {i}, columna {columna}"
-    assert filas_clase[-1]["Nodo actual"] == objetivo
-    assert tabla.iloc[-1]["Nodo actual"] == objetivo
+    assert filas_clase[-1]["Nodo extraído"] == objetivo
+    assert tabla.iloc[-1]["Nodo extraído"] == objetivo
 
 
 # --- casos límite (los reutilizan las pruebas compartidas de todos los algoritmos) ---
@@ -335,3 +336,13 @@ def test_con_tope_los_pasos_guardados_son_identicos_a_los_del_registro_completo(
     # Cada paso conserva lo que tenía: la frontera y los visitados de ese momento.
     assert res.pasos[-1].visitados == completo.pasos[4].visitados
     assert res.pasos[-1].frontera_despues == completo.pasos[4].frontera_despues
+
+
+def test_padre_del_nodo_extraido():
+    esp = _espacio("grafo_lista.json")
+    res = bfs(esp, "A", "H")
+    tabla, _ = pasos_a_dataframe(res, esp)
+    padres = dict(zip(tabla["Nodo extraído"], tabla["Padre"]))
+    assert padres == {"A": "—", "B": "A", "C": "A", "D": "B", "E": "B", "F": "C", "G": "D", "H": "E"}
+    assert res.pasos[0].extra["padre"] is None  # el inicio no tiene padre
+    assert res.pasos[3].actual == "D" and res.pasos[3].extra["padre"] == "B"

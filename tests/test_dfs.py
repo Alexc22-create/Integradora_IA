@@ -25,9 +25,10 @@ from tests.utiles import espacio_de_ejemplo, espacio_grafo
 EJEMPLOS = Path(__file__).resolve().parent.parent / "ejemplos"
 
 COLUMNAS_DFS = [
-    "Iteración",
+    "Paso",
     "Frontera antes",
-    "Nodo actual",
+    "Nodo extraído",
+    "Padre",
     "Vecinos",
     "Agregados",
     "Frontera después",
@@ -58,7 +59,7 @@ def test_tabla():
     assert list(tabla.columns) == COLUMNAS_DFS
     primera = tabla.iloc[0]
     assert primera["Frontera antes"] == "[A]"
-    assert primera["Nodo actual"] == "A"
+    assert primera["Nodo extraído"] == "A"
     assert primera["Vecinos"] == "[B, C]"
     assert primera["Agregados"] == "[C, B]"
     assert primera["Frontera después"] == "[C, B]"
@@ -152,7 +153,7 @@ def test_golden_laberinto_notas():
     assert res.pasos[3].vecinos == [(1, 1), (2, 0), (2, 2)]
     assert res.pasos[3].agregados == [(2, 2), (2, 0)]
     tabla, _ = pasos_a_dataframe(res, esp)
-    assert tabla.iloc[3]["Nodo actual"] == "(2, 1)"
+    assert tabla.iloc[3]["Nodo extraído"] == "(2, 1)"
     assert tabla.iloc[3]["Agregados"] == "[(2, 2), (2, 0)]"
     assert tabla.iloc[3]["Frontera después"] == "[(2, 2), (2, 0)]"
 
@@ -243,13 +244,13 @@ def test_tabla_igual_a_clase(inicio, objetivo):
     for i, esperada in enumerate(filas_clase):
         obtenida = tabla.iloc[i]
         # La fila del objetivo se compara solo hasta extraer: el notebook sale antes de expandir.
-        columnas = ["Frontera antes", "Nodo actual"]
-        if esperada["Nodo actual"] != objetivo:
+        columnas = ["Frontera antes", "Nodo extraído"]
+        if esperada["Nodo extraído"] != objetivo:
             columnas += ["Vecinos", "Agregados", "Frontera después"]
         for columna in columnas:
             assert obtenida[columna] == esperada[columna], f"fila {i}, columna {columna}"
-    assert filas_clase[-1]["Nodo actual"] == objetivo
-    assert tabla.iloc[-1]["Nodo actual"] == objetivo
+    assert filas_clase[-1]["Nodo extraído"] == objetivo
+    assert tabla.iloc[-1]["Nodo extraído"] == objetivo
 
 
 # --- registro de algoritmos ---
@@ -295,3 +296,12 @@ def test_con_tope_sin_ruta_las_notas_van_en_orden(monkeypatch):
         NOTA_SIN_RUTA,
     ]
     assert len(res.pasos) == 2 and res.encontrada is False
+
+
+def test_padre_del_nodo_extraido():
+    esp = espacio_de_ejemplo("grafo_lista.json")
+    res = dfs(esp, "A", "H")
+    tabla, _ = pasos_a_dataframe(res, esp)
+    # La pila saca B antes que C, y de B primero D: el padre es quien metió el nodo en la pila.
+    assert tabla["Nodo extraído"].tolist() == ["A", "B", "D", "G", "E", "H"]
+    assert tabla["Padre"].tolist() == ["—", "A", "B", "D", "B", "E"]

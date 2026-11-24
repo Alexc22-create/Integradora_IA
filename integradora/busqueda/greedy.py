@@ -59,7 +59,7 @@ def greedy(
 ) -> ResultadoBusqueda:
     """Busca una ruta de ``inicio`` a ``objetivo`` expandiendo siempre el nodo de menor h.
 
-    Cada ``Paso`` guarda en ``extra`` la ``h`` del nodo actual. Su ``frontera_antes`` y su
+    Cada ``Paso`` guarda en ``extra`` la ``h`` del nodo actual y su ``padre`` (el de la entrada extraída). Su ``frontera_antes`` y su
     ``frontera_despues`` son la cola como lista ordenada de pares ``(h, nodo)``, con las
     entradas repetidas que aún no se hayan extraído (el padre de cada entrada no se
     muestra); ``vecinos`` son todos los vecinos del nodo actual, ``agregados`` los que no
@@ -152,7 +152,7 @@ def greedy(
                     agregados=agregados,
                     frontera_despues=sorted(par for par, _padre in frontera),
                     visitados=list(orden_expansion),
-                    extra={"h": h_actual},
+                    extra={"h": h_actual, "padre": padre_de_entrada},
                 )
             )
         else:

@@ -968,15 +968,18 @@ def test_un_grafo_sin_costos_negativos_ofrece_ucs_y_lo_ejecuta():
     assert "Entrada ignorada: G con costo 9" in notas
     tabla_ucs = at.dataframe[2].value
     assert list(tabla_ucs.columns) == [
-        "Iteración",
+        "Paso",
         "Frontera (g, nodo)",
-        "Nodo actual",
+        "Nodo extraído",
+        "Padre",
         "g",
         "Vecinos con nuevo costo",
-        "Mejoras",
+        "Actualización de costos y padres",
         "Mejores costos",
     ]
-    assert "E: 9 → 6, F: 7" in tabla_ucs["Mejoras"].tolist()
+    assert "E: 9 → 6 (padre B → C), F: 7 (padre C)" in tabla_ucs[
+        "Actualización de costos y padres"
+    ].tolist()
 
 
 def test_greedy_se_ofrece_solo_con_h_hacia_el_objetivo_y_se_ejecuta():
@@ -995,7 +998,7 @@ def test_greedy_se_ofrece_solo_con_h_hacia_el_objetivo_y_se_ejecuta():
     assert [exito.value for exito in greedy_tab.success] == [RUTA_A_H_DE_MENOR_COSTO]
     tabla = greedy_tab.dataframe[0].value
     assert list(tabla.columns) == [
-        "Iteración", "Frontera antes", "Nodo actual", "h", "Vecinos", "Agregados",
+        "Paso", "Frontera antes", "Nodo expandido", "Padre", "h", "Vecinos", "Agregados",
         "Frontera después", "Visitados",
     ]
     assert tabla["h"].tolist() == [8.0, 4.0, 2.0, 0.0]
@@ -1026,7 +1029,7 @@ def test_greedy_corre_en_el_laberinto_de_clase():
     greedy_tab = at.tabs[3]
     (ruta,) = [exito.value for exito in greedy_tab.success]
     assert ruta.startswith("Ruta: (0, 0) → ") and ruta.endswith(" → (9, 11)")
-    assert list(greedy_tab.dataframe[0].value.columns)[3] == "h"
+    assert list(greedy_tab.dataframe[0].value.columns)[3:5] == ["Padre", "h"]
 
 
 GRAFO_CON_NEGATIVO_Y_H = (
@@ -1101,8 +1104,8 @@ def test_a_estrella_se_ofrece_solo_con_h_hacia_el_objetivo_y_se_ejecuta():
     assert [exito.value for exito in astar_tab.success] == [RUTA_A_H_DE_MENOR_COSTO]
     tabla = astar_tab.dataframe[0].value
     assert list(tabla.columns) == [
-        "Iteración", "Frontera antes", "Nodo actual", "g", "h", "f", "Vecinos", "Agregados",
-        "Frontera después", "Visitados",
+        "Paso", "Frontera antes", "Nodo expandido", "Padre", "g", "h", "f", "Vecinos", "Agregados",
+        "Frontera después", "Visitados", "Actualización de padres",
     ]
     assert tabla["g"].tolist() == [0.0, 5.0, 7.0, 9.0]
     assert tabla["f"].tolist() == [8.0, 9.0, 9.0, 9.0]
@@ -1135,7 +1138,7 @@ def test_a_estrella_corre_en_el_laberinto_de_clase():
     (ruta,) = [exito.value for exito in astar_tab.success]
     assert ruta.startswith("Ruta: (0, 0) → ") and ruta.endswith(" → (9, 11)")
     assert any(cifras.startswith("**Costo:** 26 · ") for cifras in valores(astar_tab.markdown))
-    assert list(astar_tab.dataframe[0].value.columns)[3:6] == ["g", "h", "f"]
+    assert list(astar_tab.dataframe[0].value.columns)[3:7] == ["Padre", "g", "h", "f"]
 
 
 GRAFO_CON_REAPERTURA = (
@@ -1158,7 +1161,7 @@ def test_a_estrella_reabre_un_nodo_y_la_app_lo_muestra_en_la_nota_y_en_la_tabla(
     assert "Se reabrió 1 nodo: A" in valores(at.info)
     assert "**Orden de expansión:** S → A → B → A → G" in valores(at.markdown)
     tabla = at.dataframe[0].value  # pasó por Arrow al mostrarse
-    assert tabla["Nodo actual"].tolist() == ["S", "A", "B", "A", "G"]
+    assert tabla["Nodo expandido"].tolist() == ["S", "A", "B", "A", "G"]
     assert tabla["Visitados"].tolist()[3] == "[S, A, B]"  # A no se repite en visitados
 
 

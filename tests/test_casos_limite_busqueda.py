@@ -157,7 +157,7 @@ def test_nombres_numericos_con_enie_o_espacios_llegan_intactos(nombre):
     assert res.ruta == ["1", "Ñandú", "con espacio"]
     assert res.orden_expansion == ["1", "Ñandú", "con espacio"]
     tabla, _ = pasos_a_dataframe(res, esp)
-    assert tabla["Nodo actual"].tolist() == ["1", "Ñandú", "con espacio"]
+    assert tabla["Nodo extraído"].tolist() == ["1", "Ñandú", "con espacio"]
     texto = " ".join(str(celda) for celda in tabla.to_numpy().ravel())
     assert "Ñandú" in texto and "con espacio" in texto
 
@@ -453,3 +453,31 @@ def test_laberinto_libre_de_100_por_100_registrando_tarda_poco(nombre):
     duracion = time.perf_counter() - inicio
     _verifica_resultado_grande(nombre, res)
     assert duracion < LIMITE_DE_TIEMPO_S, f"{nombre}: {duracion:.1f} s"
+
+
+def _comprobar_padres(res, inicio):
+    """El padre de cada nodo expandido es un nodo ya expandido que lo tenía de vecino."""
+    for paso in res.pasos:
+        padre = paso.extra["padre"]
+        if paso.actual == inicio and paso.iteracion == 0:
+            assert padre is None
+            continue
+        previos = [p for p in res.pasos if p.iteracion < paso.iteracion and p.actual == padre]
+        assert previos, f"el padre {padre!r} de {paso.actual!r} no se expandió antes"
+        assert paso.actual in previos[0].vecinos
+
+
+@pytest.mark.parametrize("nombre", EN_LABERINTO)
+def test_el_padre_de_cada_paso_en_un_laberinto(nombre):
+    esp = espacio_de_ejemplo("laberinto_notas.json")
+    res = _correr(nombre, esp, (0, 0), (3, 3))
+    _comprobar_padres(res, (0, 0))
+    tabla, _ = pasos_a_dataframe(res, esp)
+    assert tabla["Padre"].iloc[0] == "—" and tabla["Padre"].iloc[1] == "(0, 0)"
+
+
+@pytest.mark.parametrize("nombre", EN_GRAFO)
+def test_el_padre_de_cada_paso_en_un_grafo(nombre):
+    esp = espacio_de_ejemplo("grafo_costos.json")
+    res = _correr(nombre, esp, "A", "H")
+    _comprobar_padres(res, "A")

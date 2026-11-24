@@ -54,36 +54,44 @@ class ResultadoBusqueda:
     notas: list[str] = field(default_factory=list)
 
 
-# Columnas de BFS (y de DFS, que son las mismas: diseño §6.3); los demás algoritmos
-# parten de estas y añaden las suyas.
+# Columnas de traza que pide el manual del proyecto (§8.2) para cada algoritmo. Todas
+# incluyen las mínimas del manual; las demás (``Vecinos``, ``Agregados``, ``Mejores costos``…)
+# son las de las tablas de clase. ``Padre`` es el del nodo extraído: quien lo metió en la
+# frontera con el costo que tenía al salir (el inicio no tiene: se muestra "—").
+#
+# BFS y DFS (diseño §6.3): las mismas columnas.
 _COLUMNAS_BASE = [
-    "Iteración",
+    "Paso",
     "Frontera antes",
-    "Nodo actual",
+    "Nodo extraído",
+    "Padre",
     "Vecinos",
     "Agregados",
     "Frontera después",
     "Visitados",
 ]
 
-# Columnas de UCS (diseño §6.3).
+# Columnas de UCS: la frontera con sus prioridades (g, nodo), el g del nodo extraído y qué
+# vecinos mejoraron su costo y con qué padre (``E: 9 → 6 (padre B → C)``).
 _COLUMNAS_UCS = [
-    "Iteración",
+    "Paso",
     "Frontera (g, nodo)",
-    "Nodo actual",
+    "Nodo extraído",
+    "Padre",
     "g",
     "Vecinos con nuevo costo",
-    "Mejoras",
+    "Actualización de costos y padres",
     "Mejores costos",
 ]
 
-# Columnas de Greedy (diseño §6.3): las de BFS con la h del nodo actual tras el nodo actual.
-# Sus dos fronteras (``Frontera antes`` y ``Frontera después``) son la cola de prioridad como
-# pares ``(h, nodo)`` ordenados.
+# Columnas de Greedy: las de BFS con la h del nodo expandido tras su padre. Sus dos fronteras
+# (``Frontera antes`` y ``Frontera después``) son la cola de prioridad como pares ``(h, nodo)``
+# ordenados.
 _COLUMNAS_GREEDY = [
-    "Iteración",
+    "Paso",
     "Frontera antes",
-    "Nodo actual",
+    "Nodo expandido",
+    "Padre",
     "h",
     "Vecinos",
     "Agregados",
@@ -91,13 +99,15 @@ _COLUMNAS_GREEDY = [
     "Visitados",
 ]
 
-# Columnas de A* (diseño §6.3): las de BFS con g, h y f del nodo actual tras el nodo actual.
-# Sus dos fronteras son la cola de prioridad como pares ``(f, nodo)``, en el orden en que saldrían
-# de ella (por f, luego por h y luego por nodo).
+# Columnas de A*: las de BFS con g, h y f del nodo expandido tras su padre, y los padres que
+# cambiaron en esa expansión (``C: padre A → D``). Sus dos fronteras son la cola de prioridad
+# como pares ``(f, nodo)``, en el orden en que saldrían de ella (por f, luego por h y luego
+# por nodo).
 _COLUMNAS_ASTAR = [
-    "Iteración",
+    "Paso",
     "Frontera antes",
-    "Nodo actual",
+    "Nodo expandido",
+    "Padre",
     "g",
     "h",
     "f",
@@ -105,6 +115,7 @@ _COLUMNAS_ASTAR = [
     "Agregados",
     "Frontera después",
     "Visitados",
+    "Actualización de padres",
 ]
 
 # Columnas de la tabla de cada algoritmo, en orden. Cada tarea de algoritmo añade
@@ -119,12 +130,16 @@ COLUMNAS_POR_ALGORITMO: dict[str, list[str]] = {
     "A*": list(_COLUMNAS_ASTAR),
 }
 
+# Cómo se escribe el padre del nodo inicial (que no tiene) en la columna ``Padre``.
+SIN_PADRE = "—"
+
 # Columna de la tabla -> campo de ``Paso`` del que se lee.
 _CAMPOS_PASO = {
-    "Iteración": "iteracion",
+    "Paso": "iteracion",
     "Frontera antes": "frontera_antes",
     "Frontera (g, nodo)": "frontera_antes",  # UCS: la cola de prioridad, como (g, nodo) ordenados
-    "Nodo actual": "actual",
+    "Nodo extraído": "actual",  # BFS, DFS y UCS
+    "Nodo expandido": "actual",  # Greedy y A*
     "Vecinos": "vecinos",
     "Agregados": "agregados",
     "Frontera después": "frontera_despues",
@@ -134,6 +149,7 @@ _CAMPOS_PASO = {
 # Columna de la tabla -> clave de ``Paso.extra`` cuando no se llaman igual.
 _CLAVES_DE_EXTRA = {
     "Mejores costos": "mejor_costo",
+    "Padre": "padre",
 }
 
 
@@ -479,6 +495,8 @@ def pasos_a_dataframe(
                 valor = getattr(paso, _CAMPOS_PASO[columna])
             else:
                 valor = paso.extra.get(_CLAVES_DE_EXTRA.get(columna, columna))
+            if columna == "Padre" and valor is None:  # el inicio no tiene padre
+                valor = SIN_PADRE
             fila[columna] = _celda(valor, espacio)
         filas.append(fila)
     for columna in columnas:

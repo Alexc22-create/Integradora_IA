@@ -31,7 +31,7 @@ def _texto(nodos) -> str:
 def bfs_clase(inicio: str, objetivo: str, grafo: dict[str, list[str]]) -> list[dict]:
     """Filas de la tabla de iteraciones del ``bfs`` de clase.
 
-    Cada fila tiene las llaves ``Frontera antes``, ``Nodo actual``, ``Vecinos``,
+    Cada fila tiene las llaves ``Frontera antes``, ``Nodo extraído``, ``Vecinos``,
     ``Agregados`` y ``Frontera después`` (los nodos con el formato ``[B, C]``).
     En la fila del objetivo solo están las dos primeras; las demás valen
     ``None`` porque el notebook no las imprime.
@@ -56,7 +56,7 @@ def bfs_clase(inicio: str, objetivo: str, grafo: dict[str, list[str]]) -> list[d
             filas.append(
                 {
                     "Frontera antes": frontera_antes,
-                    "Nodo actual": actual,
+                    "Nodo extraído": actual,
                     "Vecinos": None,
                     "Agregados": None,
                     "Frontera después": None,
@@ -80,7 +80,7 @@ def bfs_clase(inicio: str, objetivo: str, grafo: dict[str, list[str]]) -> list[d
         filas.append(
             {
                 "Frontera antes": frontera_antes,
-                "Nodo actual": actual,
+                "Nodo extraído": actual,
                 "Vecinos": _texto(vecinos),
                 "Agregados": _texto(agregados),
                 "Frontera después": _texto(fila),
@@ -95,7 +95,7 @@ def dfs_clase(inicio: str, objetivo: str, grafo: dict[str, list[str]]) -> list[d
 
     Tiene las mismas llaves y el mismo formato que ``bfs_clase``; la frontera es
     la pila, de la base a la cima (``[C, B]``: sale primero ``B``). En la fila del
-    objetivo solo están ``Frontera antes`` y ``Nodo actual``; las demás valen
+    objetivo solo están ``Frontera antes`` y ``Nodo extraído``; las demás valen
     ``None`` porque el notebook sale antes de imprimirlas.
     """
     filas = []
@@ -118,7 +118,7 @@ def dfs_clase(inicio: str, objetivo: str, grafo: dict[str, list[str]]) -> list[d
             filas.append(
                 {
                     "Frontera antes": frontera_antes,
-                    "Nodo actual": actual,
+                    "Nodo extraído": actual,
                     "Vecinos": None,
                     "Agregados": None,
                     "Frontera después": None,
@@ -141,7 +141,7 @@ def dfs_clase(inicio: str, objetivo: str, grafo: dict[str, list[str]]) -> list[d
         filas.append(
             {
                 "Frontera antes": frontera_antes,
-                "Nodo actual": actual,
+                "Nodo extraído": actual,
                 "Vecinos": _texto(vecinos),
                 "Agregados": _texto(agregados),
                 "Frontera después": _texto(pila),
@@ -163,10 +163,13 @@ def ucs_clase(inicio: str, objetivo: str, grafo: dict[str, dict[str, int]]) -> l
     obsoletas no son filas: el notebook las imprime y repite la misma iteración).
     Cada fila tiene las llaves:
 
-    - ``Iteración``, ``Frontera (g, nodo)`` (``sorted(frontera)`` antes de extraer,
-      como ``[(0, A), (5, C)]``), ``Nodo actual`` y ``g``;
+    - ``Paso``, ``Frontera (g, nodo)`` (``sorted(frontera)`` antes de extraer,
+      como ``[(0, A), (5, C)]``), ``Nodo extraído`` y ``g``;
     - ``Vecinos con nuevo costo`` (``A: 10, E: 6``: el costo hacia cada vecino),
-      ``Mejoras`` (los vecinos descubiertos o mejorados: ``E: 9 → 6, F: 7``) y
+      ``Mejoras`` (los vecinos descubiertos o mejorados: ``E: 9 → 6, F: 7``),
+      ``Actualización de costos y padres`` (lo mismo con el padre, que el notebook no
+      imprime: ``E: 9 → 6 (padre B → C), F: 7 (padre C)``), ``Padre`` (el del nodo
+      extraído) y
       ``Mejores costos`` (``mejor_costo`` tras expandir: ``A: 0, B: 2``);
     - ``Ignoradas``: los ``Entrada ignorada: E con costo 9`` que el notebook imprimió
       justo antes de esta fila.
@@ -183,6 +186,7 @@ def ucs_clase(inicio: str, objetivo: str, grafo: dict[str, dict[str, int]]) -> l
 
     # Mejor costo conocido para cada nodo
     mejor_costo = {inicio: 0}
+    padre = {inicio: None}  # no está en el notebook: lo pide la columna "Padre" del manual
 
     iteracion = 0
     ignoradas = []
@@ -205,12 +209,14 @@ def ucs_clase(inicio: str, objetivo: str, grafo: dict[str, dict[str, int]]) -> l
         if actual == objetivo:
             filas.append(
                 {
-                    "Iteración": iteracion,
+                    "Paso": iteracion,
                     "Frontera (g, nodo)": frontera_antes,
-                    "Nodo actual": actual,
+                    "Nodo extraído": actual,
                     "g": costo_actual,
                     "Vecinos con nuevo costo": None,
+                    "Padre": padre[actual],
                     "Mejoras": None,
+                    "Actualización de costos y padres": None,
                     "Mejores costos": None,
                     "Ignoradas": ignoradas,
                 }
@@ -219,6 +225,7 @@ def ucs_clase(inicio: str, objetivo: str, grafo: dict[str, dict[str, int]]) -> l
 
         nuevos_costos = []
         mejoras = []
+        mejoras_con_padre = []
         for vecino, costo_arista in grafo[actual].items():
             nuevo_costo = costo_actual + costo_arista
             nuevos_costos.append(f"{vecino}: {nuevo_costo}")
@@ -230,17 +237,25 @@ def ucs_clase(inicio: str, objetivo: str, grafo: dict[str, dict[str, int]]) -> l
                 heapq.heappush(frontera, (nuevo_costo, vecino))
                 if costo_anterior is None:
                     mejoras.append(f"{vecino}: {nuevo_costo}")
+                    mejoras_con_padre.append(f"{vecino}: {nuevo_costo} (padre {actual})")
                 else:
                     mejoras.append(f"{vecino}: {costo_anterior} → {nuevo_costo}")
+                    mejoras_con_padre.append(
+                        f"{vecino}: {costo_anterior} → {nuevo_costo} "
+                        f"(padre {padre[vecino]} → {actual})"
+                    )
+                padre[vecino] = actual
 
         filas.append(
             {
-                "Iteración": iteracion,
+                "Paso": iteracion,
                 "Frontera (g, nodo)": frontera_antes,
-                "Nodo actual": actual,
+                "Nodo extraído": actual,
                 "g": costo_actual,
                 "Vecinos con nuevo costo": ", ".join(nuevos_costos),
+                "Padre": padre[actual],
                 "Mejoras": ", ".join(mejoras),
+                "Actualización de costos y padres": ", ".join(mejoras_con_padre),
                 "Mejores costos": ", ".join(
                     f"{nodo}: {costo}" for nodo, costo in mejor_costo.items()
                 ),

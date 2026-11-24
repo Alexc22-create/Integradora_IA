@@ -32,9 +32,10 @@ from tests.utiles import (
 )
 
 COLUMNAS_BFS = [
-    "Iteración",
+    "Paso",
     "Frontera antes",
-    "Nodo actual",
+    "Nodo extraído",
+    "Padre",
     "Vecinos",
     "Agregados",
     "Frontera después",
@@ -130,7 +131,7 @@ def test_truncado_conserva_las_primeras_filas_y_respeta_el_limite_exacto():
     esp = _espacio("grafo_lista.json")
     res = _resultado([_paso(i) for i in range(1, 601)])
     df, truncado = pasos_a_dataframe(res, esp, max_filas=5)
-    assert list(df["Iteración"]) == [1, 2, 3, 4, 5]
+    assert list(df["Paso"]) == [1, 2, 3, 4, 5]
     assert truncado is True
     # Con exactamente max_filas pasos no hay nada que recortar.
     df, truncado = pasos_a_dataframe(_resultado([_paso(i) for i in range(1, 6)]), esp, 5)
@@ -169,9 +170,9 @@ def test_formato_de_la_tabla_en_grafo():
     df, truncado = pasos_a_dataframe(_resultado([paso]), esp)
     fila = df.iloc[0]
     assert truncado is False
-    assert fila["Iteración"] == 1
+    assert fila["Paso"] == 1
     assert fila["Frontera antes"] == "[A]"
-    assert fila["Nodo actual"] == "A"
+    assert fila["Nodo extraído"] == "A"
     assert fila["Vecinos"] == "[B, C]"
     assert fila["Agregados"] == "[B, C]"
     assert fila["Frontera después"] == "[B, C]"
@@ -197,7 +198,7 @@ def test_formato_de_la_tabla_en_laberinto():
     )
     df, _ = pasos_a_dataframe(_resultado([paso]), esp)
     fila = df.iloc[0]
-    assert fila["Nodo actual"] == "(0, 1)"
+    assert fila["Nodo extraído"] == "(0, 1)"
     assert fila["Frontera antes"] == "[(0, 1)]"
     assert fila["Vecinos"] == "[(0, 0), (1, 1)]"
     assert fila["Visitados"] == "[(0, 0), (0, 1), (1, 1)]"
@@ -224,7 +225,7 @@ def test_nombres_numericos_con_espacios_o_enie_llegan_intactos_a_la_tabla():
     )
     df, _ = pasos_a_dataframe(_resultado([paso]), esp)
     fila = df.iloc[0]
-    assert fila["Nodo actual"] == "1"
+    assert fila["Nodo extraído"] == "1"
     assert fila["Agregados"] == "[Nodo ñ]"
     assert fila["Visitados"] == "[1, Nodo ñ]"
 
@@ -246,7 +247,7 @@ def test_columnas_pueden_nombrar_claves_de_extra(monkeypatch):
     monkeypatch.setitem(
         COLUMNAS_POR_ALGORITMO,
         "FALSO",
-        ["Iteración", "Nodo actual", "g", "Cola (g, nodo)", "h"],
+        ["Paso", "Nodo extraído", "g", "Cola (g, nodo)", "h"],
     )
     esp = _espacio("grafo_lista.json")
     pasos = [
@@ -254,7 +255,7 @@ def test_columnas_pueden_nombrar_claves_de_extra(monkeypatch):
         _paso(2, "B", extra={"g": 2.0, "Cola (g, nodo)": [(2.0, "B"), (5.0, "C")]}),
     ]
     df, _ = pasos_a_dataframe(_resultado(pasos, algoritmo="FALSO"), esp)
-    assert list(df.columns) == ["Iteración", "Nodo actual", "g", "Cola (g, nodo)", "h"]
+    assert list(df.columns) == ["Paso", "Nodo extraído", "g", "Cola (g, nodo)", "h"]
     # Los números de extra se conservan tal cual; las listas se formatean, y los
     # números que van dentro de ellas se muestran sin decimales sobrantes.
     assert list(df["g"]) == [0.0, 2.0]
@@ -266,7 +267,7 @@ def test_columnas_pueden_nombrar_claves_de_extra(monkeypatch):
 
 
 def test_extra_con_estados_de_laberinto_usa_su_nombre(monkeypatch):
-    monkeypatch.setitem(COLUMNAS_POR_ALGORITMO, "FALSO", ["Nodo actual", "Cola (g, nodo)"])
+    monkeypatch.setitem(COLUMNAS_POR_ALGORITMO, "FALSO", ["Nodo extraído", "Cola (g, nodo)"])
     esp = _espacio("laberinto_notas.json")
     paso = _paso(1, (0, 0), extra={"Cola (g, nodo)": [(1.0, (0, 1))]})
     df, _ = pasos_a_dataframe(_resultado([paso], algoritmo="FALSO"), esp)
@@ -274,12 +275,13 @@ def test_extra_con_estados_de_laberinto_usa_su_nombre(monkeypatch):
 
 
 COLUMNAS_UCS = [
-    "Iteración",
+    "Paso",
     "Frontera (g, nodo)",
-    "Nodo actual",
+    "Nodo extraído",
+    "Padre",
     "g",
     "Vecinos con nuevo costo",
-    "Mejoras",
+    "Actualización de costos y padres",
     "Mejores costos",
 ]
 
@@ -299,7 +301,7 @@ def test_ucs_lee_la_frontera_de_frontera_antes_y_los_mejores_costos_de_mejor_cos
             "g": 0.0,
             "mejor_costo": {"A": 0.0, "B": 2.5},
             "Vecinos con nuevo costo": {"B": 2.5, "C": 5.0},
-            "Mejoras": "B: 2.5, C: 5",
+            "Actualización de costos y padres": "B: 2.5 (padre A), C: 5 (padre A)",
         },
     )
     df, _ = pasos_a_dataframe(_resultado([paso], algoritmo="UCS"), _espacio("grafo_costos.json"))
@@ -307,7 +309,7 @@ def test_ucs_lee_la_frontera_de_frontera_antes_y_los_mejores_costos_de_mejor_cos
     assert fila["Frontera (g, nodo)"] == "[(0, A), (2.5, B)]"
     assert fila["g"] == 0.0
     assert fila["Vecinos con nuevo costo"] == "B: 2.5, C: 5"
-    assert fila["Mejoras"] == "B: 2.5, C: 5"
+    assert fila["Actualización de costos y padres"] == "B: 2.5 (padre A), C: 5 (padre A)"
     # El alias lee ``extra["mejor_costo"]``; no hay una segunda copia bajo el nombre de la columna.
     assert fila["Mejores costos"] == "A: 0, B: 2.5"
     for columna in COLUMNAS_UCS:
@@ -365,7 +367,7 @@ def test_las_tablas_de_ucs_se_serializan_con_arrow():
             extra={
                 "g": float(i),
                 "mejor_costo": {"A": 0.0},
-                "Mejoras": "",
+                "Actualización de costos y padres": "",
                 "Vecinos con nuevo costo": {},
             },
         )
@@ -376,9 +378,10 @@ def test_las_tablas_de_ucs_se_serializan_con_arrow():
 
 
 COLUMNAS_GREEDY = [
-    "Iteración",
+    "Paso",
     "Frontera antes",
-    "Nodo actual",
+    "Nodo expandido",
+    "Padre",
     "h",
     "Vecinos",
     "Agregados",
@@ -388,9 +391,11 @@ COLUMNAS_GREEDY = [
 
 
 def test_columnas_de_greedy():
-    # Las de BFS con la h del nodo actual justo después del nodo actual.
+    # Las de BFS con "Nodo expandido" y la h del nodo justo después de su padre.
     assert COLUMNAS_POR_ALGORITMO["Greedy"] == COLUMNAS_GREEDY
-    assert COLUMNAS_GREEDY == COLUMNAS_BFS[:3] + ["h"] + COLUMNAS_BFS[3:]
+    assert COLUMNAS_GREEDY == (
+        COLUMNAS_BFS[:2] + ["Nodo expandido", "Padre", "h"] + COLUMNAS_BFS[4:]
+    )
     df, _ = pasos_a_dataframe(
         _resultado([_paso()], algoritmo="Greedy"), _espacio("grafo_extendido.json")
     )
@@ -465,7 +470,7 @@ def test_una_columna_con_un_infinito_pasa_entera_a_texto_y_se_serializa_con_arro
     # Sin infinitos la columna sigue siendo numérica; las demás columnas no se tocan.
     df, _ = pasos_a_dataframe(_resultado(pasos[::2], algoritmo="Greedy"), esp)
     assert df["h"].tolist() == [8.0, 0.5] and df["h"].dtype == float
-    assert df["Iteración"].dtype == int
+    assert df["Paso"].dtype == int
 
 
 def test_solo_la_columna_con_un_infinito_pasa_a_texto():
@@ -473,7 +478,7 @@ def test_solo_la_columna_con_un_infinito_pasa_a_texto():
     pasos = [_paso(0, "A", extra={"h": math.inf}), _paso(1, "B", extra={"h": 2.0})]
     df, _ = pasos_a_dataframe(_resultado(pasos, algoritmo="Greedy"), esp)
     assert df["h"].tolist() == ["∞", "2"]
-    assert df["Iteración"].tolist() == [0, 1] and df["Iteración"].dtype == int
+    assert df["Paso"].tolist() == [0, 1] and df["Paso"].dtype == int
 
 
 def test_valores_por_defecto_de_los_dataclasses():
@@ -978,3 +983,55 @@ def test_la_tabla_de_un_resultado_recortado_sigue_avisando_de_su_truncado(monkey
     assert len(tabla) == 3 and truncada is True
     tabla, truncada = pasos_a_dataframe(res, _espacio("grafo_lista.json"), max_filas=4)
     assert len(tabla) == 4 and truncada is False
+
+
+# ---------------------------------------------------------------------------
+# Columnas mínimas de traza del manual §8.2 y columna "Padre"
+# ---------------------------------------------------------------------------
+
+MINIMAS_DEL_MANUAL = {
+    "BFS": ["Paso", "Nodo extraído", "Frontera antes", "Frontera después", "Visitados", "Padre"],
+    "DFS": ["Paso", "Nodo extraído", "Frontera antes", "Frontera después", "Visitados", "Padre"],
+    "UCS": ["Paso", "Nodo extraído", "Frontera (g, nodo)", "g", "Actualización de costos y padres"],
+    "Greedy": ["Paso", "Nodo expandido", "Frontera antes", "Frontera después", "h", "Padre"],
+    "A*": [
+        "Paso", "Nodo expandido", "Frontera antes", "Frontera después", "g", "h", "f",
+        "Actualización de padres",
+    ],
+}
+
+
+@pytest.mark.parametrize("algoritmo", list(MINIMAS_DEL_MANUAL))
+def test_columnas_minimas_del_manual(algoritmo):
+    columnas = COLUMNAS_POR_ALGORITMO[algoritmo]
+    for minima in MINIMAS_DEL_MANUAL[algoritmo]:
+        assert minima in columnas, f"{algoritmo} no tiene la columna {minima}"
+    assert len(columnas) == len(set(columnas))  # sin columnas repetidas
+
+
+def test_las_columnas_de_astar_son_las_de_bfs_mas_g_h_f_y_la_actualizacion_de_padres():
+    assert COLUMNAS_POR_ALGORITMO["A*"] == [
+        "Paso", "Frontera antes", "Nodo expandido", "Padre", "g", "h", "f", "Vecinos",
+        "Agregados", "Frontera después", "Visitados", "Actualización de padres",
+    ]
+    assert COLUMNAS_POR_ALGORITMO["Greedy"][:4] == ["Paso", "Frontera antes", "Nodo expandido", "Padre"]
+
+
+def test_el_padre_se_muestra_como_nombre_del_estado_y_el_inicio_como_guion():
+    esp = _espacio("grafo_lista.json")
+    pasos = [_paso(0, "A", extra={"padre": None}), _paso(1, "B", extra={"padre": "A"})]
+    df, _ = pasos_a_dataframe(_resultado(pasos), esp)
+    assert df["Padre"].tolist() == ["—", "A"]
+    laberinto = _espacio("laberinto_notas.json")
+    paso = _paso(1, (0, 1), extra={"padre": (0, 0)})
+    df, _ = pasos_a_dataframe(_resultado([paso]), laberinto)
+    assert df["Padre"].tolist() == ["(0, 0)"]
+
+
+def test_un_paso_sin_padre_declarado_muestra_guion_y_la_tabla_pasa_por_arrow():
+    import pyarrow as pa
+
+    esp = _espacio("grafo_lista.json")
+    df, _ = pasos_a_dataframe(_resultado([_paso(0, "A"), _paso(1, "B", extra={"padre": "A"})]), esp)
+    assert df["Padre"].tolist() == ["—", "A"]
+    pa.Table.from_pandas(df)  # texto en toda la columna

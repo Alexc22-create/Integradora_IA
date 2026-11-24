@@ -36,12 +36,13 @@ from tests.utiles import (
 EJEMPLOS = Path(__file__).resolve().parent.parent / "ejemplos"
 
 COLUMNAS_UCS = [
-    "Iteración",
+    "Paso",
     "Frontera (g, nodo)",
-    "Nodo actual",
+    "Nodo extraído",
+    "Padre",
     "g",
     "Vecinos con nuevo costo",
-    "Mejoras",
+    "Actualización de costos y padres",
     "Mejores costos",
 ]
 NOTA_NEGATIVO = "UCS requiere costos no negativos: la arista {origen} → {destino} cuesta {costo}"
@@ -80,15 +81,15 @@ def test_las_entradas_ignoradas_no_son_filas_ni_consumen_iteracion():
     assert [paso.actual for paso in res.pasos] == res.orden_expansion
     tabla, _ = pasos_a_dataframe(res, esp)
     assert len(tabla) == 8
-    assert tabla["Iteración"].tolist() == list(range(8))
+    assert tabla["Paso"].tolist() == list(range(8))
 
 
 def test_tabla_mejoras():
     esp = espacio_de_ejemplo("grafo_costos.json")
     tabla, _ = pasos_a_dataframe(ucs(esp, "A", "H"), esp)
-    fila = tabla[tabla["Nodo actual"] == "C"].iloc[0]
+    fila = tabla[tabla["Nodo extraído"] == "C"].iloc[0]
     # E ya costaba 9 (por B) y ahora 6 (por C): mejora; F se descubre con 7.
-    assert fila["Mejoras"] == "E: 9 → 6, F: 7"
+    assert fila["Actualización de costos y padres"] == "E: 9 → 6 (padre B → C), F: 7 (padre C)"
 
 
 def test_mejores_costos_finales():
@@ -183,11 +184,11 @@ def test_tabla():
         assert tabla[columna].notna().any(), columna
 
     assert tabla["g"].tolist() == [0, 2, 5, 6, 6, 7, 8, 9]
-    assert tabla["Nodo actual"].tolist() == ["A", "B", "C", "D", "E", "F", "G", "H"]
+    assert tabla["Nodo extraído"].tolist() == ["A", "B", "C", "D", "E", "F", "G", "H"]
     primera = tabla.iloc[0]
     assert primera["Frontera (g, nodo)"] == "[(0, A)]"
     assert primera["Vecinos con nuevo costo"] == "B: 2, C: 5"
-    assert primera["Mejoras"] == "B: 2, C: 5"
+    assert primera["Actualización de costos y padres"] == "B: 2 (padre A), C: 5 (padre A)"
     assert primera["Mejores costos"] == "A: 0, B: 2, C: 5"
     # Los costos y el nodo se muestran como en clase; las entradas obsoletas siguen en la
     # frontera hasta que se extraen (el (9, E) viejo).
@@ -203,15 +204,15 @@ def test_fila_de_una_expansion_sin_mejoras_y_fila_del_objetivo():
     esp = espacio_de_ejemplo("grafo_costos.json")
     tabla, _ = pasos_a_dataframe(ucs(esp, "A", "H"), esp)
     # G (g = 8) ve a D y a E, pero ninguno mejora: la celda de mejoras queda vacía.
-    g = tabla[tabla["Nodo actual"] == "G"].iloc[0]
+    g = tabla[tabla["Nodo extraído"] == "G"].iloc[0]
     assert g["Vecinos con nuevo costo"] == "D: 11, E: 10"
-    assert g["Mejoras"] == ""
+    assert g["Actualización de costos y padres"] == ""
     # La fila del objetivo no expande: sin vecinos ni mejoras, pero con la frontera de antes.
     ultima = tabla.iloc[-1]
-    assert ultima["Nodo actual"] == "H"
+    assert ultima["Nodo extraído"] == "H"
     assert ultima["Frontera (g, nodo)"] == "[(9, H), (11, H)]"
     assert ultima["Vecinos con nuevo costo"] == ""
-    assert ultima["Mejoras"] == ""
+    assert ultima["Actualización de costos y padres"] == ""
     assert ultima["Mejores costos"] == "A: 0, B: 2, C: 5, D: 6, E: 6, F: 7, G: 8, H: 9"
 
 
@@ -219,7 +220,7 @@ def test_las_columnas_numericas_siguen_siendo_numericas():
     esp = espacio_de_ejemplo("grafo_costos.json")
     tabla, _ = pasos_a_dataframe(ucs(esp, "A", "H"), esp)
     assert tabla["g"].dtype == float
-    assert tabla["Iteración"].dtype == int
+    assert tabla["Paso"].dtype == int
 
 
 def test_pasos_en_crudo():
@@ -231,11 +232,13 @@ def test_pasos_en_crudo():
     assert primero.agregados == ["B", "C"]
     assert primero.frontera_despues == [(2.0, "B"), (5.0, "C")]
     assert primero.visitados == ["A"]
-    assert set(primero.extra) == {"g", "mejor_costo", "Vecinos con nuevo costo", "Mejoras"}
+    assert set(primero.extra) == {
+        "g", "padre", "mejor_costo", "Vecinos con nuevo costo", "Actualización de costos y padres"
+    }
     assert primero.extra["g"] == 0.0
     assert primero.extra["mejor_costo"] == {"A": 0.0, "B": 2.0, "C": 5.0}
     assert primero.extra["Vecinos con nuevo costo"] == {"B": 2.0, "C": 5.0}
-    assert primero.extra["Mejoras"] == "B: 2, C: 5"
+    assert primero.extra["Actualización de costos y padres"] == "B: 2 (padre A), C: 5 (padre A)"
     # En B, A no mejora (4 > 0): solo D y E se agregan.
     assert segundo.vecinos == ["A", "D", "E"]
     assert segundo.agregados == ["D", "E"]
@@ -279,9 +282,9 @@ def test_tabla_en_laberinto():
         assert tabla[columna].notna().any(), columna
     primera = tabla.iloc[0]
     assert primera["Frontera (g, nodo)"] == "[(0, (0, 0))]"
-    assert primera["Nodo actual"] == "(0, 0)"
+    assert primera["Nodo extraído"] == "(0, 0)"
     assert primera["Vecinos con nuevo costo"] == "(0, 1): 1"
-    assert primera["Mejoras"] == "(0, 1): 1"
+    assert primera["Actualización de costos y padres"] == "(0, 1): 1 (padre (0, 0))"
     assert primera["Mejores costos"] == "(0, 0): 0, (0, 1): 1"
     assert tabla.iloc[1]["Frontera (g, nodo)"] == "[(1, (0, 1))]"
 
@@ -484,13 +487,21 @@ def test_tabla_igual_a_clase(inicio, objetivo):
     for i, esperada in enumerate(filas_clase):
         obtenida = tabla.iloc[i]
         # La fila del objetivo solo se compara hasta extraer: el notebook sale antes de expandir.
-        columnas = ["Iteración", "Frontera (g, nodo)", "Nodo actual", "g"]
-        if esperada["Nodo actual"] != objetivo:
-            columnas += ["Vecinos con nuevo costo", "Mejoras", "Mejores costos"]
+        # "Mejoras" es el contenido del notebook; la columna del manual lo lleva con el padre.
+        columnas = ["Paso", "Frontera (g, nodo)", "Nodo extraído", "Padre", "g"]
+        if esperada["Nodo extraído"] != objetivo:
+            columnas += [
+                "Vecinos con nuevo costo",
+                "Actualización de costos y padres",
+                "Mejores costos",
+            ]
         for columna in columnas:
-            assert obtenida[columna] == esperada[columna], f"fila {i}, columna {columna}"
-    assert filas_clase[-1]["Nodo actual"] == objetivo
-    assert tabla.iloc[-1]["Nodo actual"] == objetivo
+            esperado = esperada[columna]
+            if columna == "Padre" and esperado is None:  # el inicio no tiene padre: se muestra "—"
+                esperado = "—"
+            assert obtenida[columna] == esperado, f"fila {i}, columna {columna}"
+    assert filas_clase[-1]["Nodo extraído"] == objetivo
+    assert tabla.iloc[-1]["Nodo extraído"] == objetivo
     # Las notas son los "Entrada ignorada" que el notebook imprime.
     assert res.notas == [nota for fila in filas_clase for nota in fila["Ignoradas"]]
 
@@ -503,7 +514,7 @@ def test_tabla_igual_a_clase_en_todos_los_pares_del_grafo_de_clase():
             res = ucs(esp, inicio, objetivo)
             tabla, _ = pasos_a_dataframe(res, esp)
             filas = ucs_clase(inicio, objetivo, grafo)
-            assert tabla["Nodo actual"].tolist() == [f["Nodo actual"] for f in filas]
+            assert tabla["Nodo extraído"].tolist() == [f["Nodo extraído"] for f in filas]
             assert tabla["g"].tolist() == [f["g"] for f in filas]
             assert tabla["Frontera (g, nodo)"].tolist() == [f["Frontera (g, nodo)"] for f in filas]
             assert res.notas == [nota for fila in filas for nota in fila["Ignoradas"]]
@@ -532,7 +543,7 @@ def test_tabla_igual_a_clase_en_el_laberinto_de_notas():
     res = ucs(esp, (0, 0), (3, 3))
     tabla, _ = pasos_a_dataframe(res, esp)
     filas = ucs_clase("(0, 0)", "(3, 3)", grafo)
-    assert tabla["Nodo actual"].tolist() == [f["Nodo actual"] for f in filas]
+    assert tabla["Nodo extraído"].tolist() == [f["Nodo extraído"] for f in filas]
     assert tabla["g"].tolist() == [f["g"] for f in filas]
     assert tabla["Frontera (g, nodo)"].tolist() == [f["Frontera (g, nodo)"] for f in filas]
     assert res.costo == 6.0 and res.notas == []
@@ -688,3 +699,34 @@ def test_con_tope_no_se_arman_las_copias_de_los_pasos_omitidos(monkeypatch):
     assert res.expansiones > 3
     assert len(res.pasos) == 3
     assert len(construidos) == 3
+
+
+# El grafo ponderado del manual §4.2.
+GRAFO_MANUAL = {"A": {"B": 2, "C": 4}, "B": {"A": 2, "D": 3}, "C": {"A": 4, "D": 1}, "D": {"B": 3, "C": 1}}
+
+
+def test_actualizacion_de_padres_ucs():
+    esp = espacio_grafo_con_costos(GRAFO_MANUAL)
+    res = ucs(esp, "B", "C")
+    tabla, _ = pasos_a_dataframe(res, esp)
+    assert tabla["Nodo extraído"].tolist() == ["B", "A", "D", "C"]
+    assert tabla["Padre"].tolist() == ["—", "B", "B", "D"]
+    # C se descubre con 6 (por A) y baja a 4 cuando D lo alcanza: cambia de padre.
+    assert tabla["Actualización de costos y padres"].tolist() == [
+        "A: 2 (padre B), D: 3 (padre B)",
+        "C: 6 (padre A)",
+        "C: 6 → 4 (padre A → D)",
+        "",
+    ]
+    assert res.ruta == ["B", "D", "C"] and res.costo == 4.0
+    assert res.pasos[2].extra["padre"] == "B"
+
+
+def test_el_padre_de_cada_fila_es_el_de_la_ruta_final():
+    esp = espacio_de_ejemplo("grafo_costos.json")
+    res = ucs(esp, "A", "H")
+    tabla, _ = pasos_a_dataframe(res, esp)
+    padres = dict(zip(tabla["Nodo extraído"], tabla["Padre"]))
+    assert padres["A"] == "—"
+    for anterior, siguiente in zip(res.ruta, res.ruta[1:]):
+        assert padres[siguiente] == anterior

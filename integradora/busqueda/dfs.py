@@ -95,6 +95,7 @@ def dfs(
                     agregados=agregados,
                     frontera_despues=list(pila),
                     visitados=list(padre),
+                    extra={"padre": padre[actual]},
                 )
             )
         else:

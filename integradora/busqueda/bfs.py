@@ -94,6 +94,7 @@ def bfs(
                     agregados=agregados,
                     frontera_despues=list(fila),
                     visitados=list(padre),
+                    extra={"padre": padre[actual]},
                 )
             )
         else:

@@ -47,9 +47,10 @@ from tests.utiles import (
 MODULO_GREEDY = importlib.import_module("integradora.busqueda.greedy")
 
 COLUMNAS_GREEDY = [
-    "Iteración",
+    "Paso",
     "Frontera antes",
-    "Nodo actual",
+    "Nodo expandido",
+    "Padre",
     "h",
     "Vecinos",
     "Agregados",
@@ -179,7 +180,7 @@ def test_las_entradas_ignoradas_no_son_filas_ni_consumen_iteracion():
     assert [paso.iteracion for paso in res.pasos] == [0, 1, 2, 3, 4]
     assert [paso.actual for paso in res.pasos] == res.orden_expansion
     tabla, _ = pasos_a_dataframe(res, esp)
-    assert tabla["Iteración"].tolist() == [0, 1, 2, 3, 4]
+    assert tabla["Paso"].tolist() == [0, 1, 2, 3, 4]
     assert len(tabla) == res.expansiones
 
 
@@ -188,7 +189,7 @@ def test_la_entrada_repetida_se_ve_en_la_frontera_hasta_que_se_extrae():
     tabla, _ = pasos_a_dataframe(greedy(esp, "A", "Z"), esp)
     c, d, e = tabla.iloc[2], tabla.iloc[3], tabla.iloc[4]
     # C ve a D, que no está cerrado aunque ya esté en la frontera (desde B): se agrega otra vez.
-    assert c["Nodo actual"] == "C"
+    assert c["Nodo expandido"] == "C"
     assert c["Agregados"] == "[D]"
     assert c["Frontera después"] == "[(5, D), (5, D)]"
     # D se expande una sola vez; la entrada que queda (desde C) espera hasta ignorarse.
@@ -357,7 +358,7 @@ def test_la_tabla_muestra_el_simbolo_de_infinito_y_se_serializa_con_arrow():
     assert tabla["h"].tolist() == ["8", "∞", "0"]
     assert tabla.iloc[0]["Frontera después"] == "[(∞, N1), (∞, N2)]"
     fila = tabla.iloc[1]
-    assert fila["Nodo actual"] == "N1"
+    assert fila["Nodo expandido"] == "N1"
     assert fila["Frontera antes"] == "[(∞, N1), (∞, N2)]"
     assert fila["Frontera después"] == "[(0, Z), (∞, N2)]"
     pa.Table.from_pandas(tabla)  # no debe lanzar
@@ -486,7 +487,7 @@ def test_inicio_igual_objetivo():
     paso = res.pasos[0]
     assert paso.frontera_antes == [(0.0, "H")]
     assert paso.vecinos == [] and paso.agregados == [] and paso.frontera_despues == []
-    assert paso.extra == {"h": 0.0}
+    assert paso.extra == {"h": 0.0, "padre": None}
     assert res.notas == []
 
 
@@ -497,7 +498,10 @@ def test_columnas_de_greedy():
     assert COLUMNAS_POR_ALGORITMO["Greedy"] == COLUMNAS_GREEDY
     # Cada algoritmo tiene su propia lista.
     assert COLUMNAS_POR_ALGORITMO["Greedy"] is not COLUMNAS_POR_ALGORITMO["BFS"]
-    assert COLUMNAS_POR_ALGORITMO["BFS"] == [c for c in COLUMNAS_GREEDY if c != "h"]
+    # Las de BFS, con el nodo "expandido" (no "extraído") y la h tras el padre.
+    assert COLUMNAS_POR_ALGORITMO["BFS"] == [
+        "Nodo extraído" if c == "Nodo expandido" else c for c in COLUMNAS_GREEDY if c != "h"
+    ]
 
 
 def test_tabla():
@@ -511,14 +515,15 @@ def test_tabla():
         assert tabla[columna].notna().any(), columna
     assert tabla["h"].tolist() == [8.0, 4.0, 2.0, 0.0]
     assert tabla["h"].dtype == float
-    assert tabla["Iteración"].dtype == int
-    assert tabla["Nodo actual"].tolist() == ["A", "C", "F", "H"]
+    assert tabla["Paso"].dtype == int
+    assert tabla["Nodo expandido"].tolist() == ["A", "C", "F", "H"]
 
     # Las dos primeras filas completas, a mano.
     assert tabla.iloc[0].to_dict() == {
-        "Iteración": 0,
+        "Paso": 0,
         "Frontera antes": "[(8, A)]",
-        "Nodo actual": "A",
+        "Nodo expandido": "A",
+        "Padre": "—",
         "h": 8.0,
         "Vecinos": "[B, C]",
         "Agregados": "[B, C]",
@@ -526,9 +531,10 @@ def test_tabla():
         "Visitados": "[A]",
     }
     assert tabla.iloc[1].to_dict() == {
-        "Iteración": 1,
+        "Paso": 1,
         "Frontera antes": "[(4, C), (10, B)]",
-        "Nodo actual": "C",
+        "Nodo expandido": "C",
+        "Padre": "A",
         "h": 4.0,
         "Vecinos": "[A, E, F]",
         "Agregados": "[E, F]",
@@ -537,9 +543,10 @@ def test_tabla():
     }
     # La fila del objetivo no expande: sin vecinos, pero con la frontera de antes.
     assert tabla.iloc[3].to_dict() == {
-        "Iteración": 3,
+        "Paso": 3,
         "Frontera antes": "[(0, H), (4, E), (10, B)]",
-        "Nodo actual": "H",
+        "Nodo expandido": "H",
+        "Padre": "F",
         "h": 0.0,
         "Vecinos": "[]",
         "Agregados": "[]",
@@ -558,9 +565,10 @@ def test_tabla_en_laberinto():
     for columna in COLUMNAS_GREEDY:
         assert tabla[columna].notna().any(), columna
     assert tabla.iloc[0].to_dict() == {
-        "Iteración": 0,
+        "Paso": 0,
         "Frontera antes": "[(6, (0, 0))]",
-        "Nodo actual": "(0, 0)",
+        "Nodo expandido": "(0, 0)",
+        "Padre": "—",
         "h": 6.0,
         "Vecinos": "[(0, 1)]",
         "Agregados": "[(0, 1)]",
@@ -570,7 +578,7 @@ def test_tabla_en_laberinto():
     assert tabla.iloc[1]["Vecinos"] == "[(1, 1), (0, 0)]"
     assert tabla.iloc[1]["Agregados"] == "[(1, 1)]"  # (0, 0) está cerrado
     cuarta = tabla.iloc[3]
-    assert cuarta["Nodo actual"] == "(2, 1)"
+    assert cuarta["Nodo expandido"] == "(2, 1)"
     assert cuarta["Vecinos"] == "[(1, 1), (2, 0), (2, 2)]"
     assert cuarta["Agregados"] == "[(2, 0), (2, 2)]"
     assert cuarta["Frontera después"] == "[(2, (2, 2)), (4, (2, 0))]"
@@ -586,7 +594,8 @@ def test_pasos_en_crudo():
     assert primero.agregados == ["B", "C"]
     assert primero.frontera_despues == [(4.0, "C"), (10.0, "B")]  # (h, nodo), sin el padre
     assert primero.visitados == ["A"]
-    assert primero.extra == {"h": 8.0}
+    assert primero.extra == {"h": 8.0, "padre": None}  # el inicio no tiene padre
+    assert segundo.extra == {"h": 4.0, "padre": "A"}
     assert segundo.frontera_antes == primero.frontera_despues
     assert segundo.visitados == ["A", "C"]
     assert res.pasos[-1].visitados == res.orden_expansion
@@ -860,3 +869,15 @@ def test_el_registro_ejecuta_el_algoritmo():
 def test_un_grafo_sin_heuristica_con_extremos_validos_no_se_puede_correr_desde_el_registro():
     with pytest.raises(ValueError, match="heurística"):
         ALGORITMOS["Greedy"].funcion(espacio_grafo({"A": ["B"], "B": []}), "A", "B")
+
+
+def test_padre_de_la_entrada_extraida():
+    # D entra dos veces a la frontera (por B y por C): la que se expande lleva su propio padre.
+    esp = espacio_grafo_con_heuristica(
+        ADYACENCIA_CON_REPETIDA, "E", {"A": 3, "B": 2, "C": 2, "D": 1, "E": 0, "Z": 9}
+    )
+    res = greedy(esp, "A", "E")
+    tabla, _ = pasos_a_dataframe(res, esp)
+    assert tabla["Nodo expandido"].tolist() == ["A", "B", "D", "E"]
+    assert tabla["Padre"].tolist() == ["—", "A", "B", "D"]
+    assert res.ruta == ["A", "B", "D", "E"]

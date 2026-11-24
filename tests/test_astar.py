@@ -40,9 +40,10 @@ from tests.utiles import (
 )
 
 COLUMNAS_ASTAR = [
-    "Iteración",
+    "Paso",
     "Frontera antes",
-    "Nodo actual",
+    "Nodo expandido",
+    "Padre",
     "g",
     "h",
     "f",
@@ -50,6 +51,7 @@ COLUMNAS_ASTAR = [
     "Agregados",
     "Frontera después",
     "Visitados",
+    "Actualización de padres",
 ]
 NOTA_NEGATIVO = "A* requiere costos no negativos: la arista {origen} → {destino} cuesta {costo}"
 
@@ -171,32 +173,43 @@ def test_un_nodo_expandido_se_reabre_cuando_aparece_un_g_menor():
 def test_los_pasos_de_una_reapertura_a_mano():
     res = a_estrella(_reapertura(), "S", "G")
     esperado = [
-        # actual, antes, vecinos, agregados, después, visitados, (g, h, f)
-        ("S", [(5, "S")], ["A", "B"], ["A", "B"], [(4, "A"), (8, "B")], ["S"], (0, 5, 5)),
-        ("A", [(4, "A"), (8, "B")], ["G"], ["G"], [(8, "B"), (10, "G")], ["S", "A"], (4, 0, 4)),
+        # actual, antes, vecinos, agregados, después, visitados, (g, h, f), padre, actualización
+        ("S", [(5, "S")], ["A", "B"], ["A", "B"], [(4, "A"), (8, "B")], ["S"], (0, 5, 5),
+         None, "A: padre S, B: padre S"),
+        ("A", [(4, "A"), (8, "B")], ["G"], ["G"], [(8, "B"), (10, "G")], ["S", "A"], (4, 0, 4),
+         "S", "G: padre A"),
+        # B mejora a A: A cambia de padre (S → B).
         ("B", [(8, "B"), (10, "G")], ["A"], ["A"], [(2, "A"), (10, "G")], ["S", "A", "B"],
-         (1, 7, 8)),
-        # A otra vez: la reapertura tiene su propio paso, y "visitados" no repite a A.
+         (1, 7, 8), "S", "A: padre S → B"),
+        # A otra vez: la reapertura tiene su propio paso, y "visitados" no repite a A. Ahora su
+        # padre es B, y G mejora su g con el mismo padre (A): no se anota un cambio de padre.
         ("A", [(2, "A"), (10, "G")], ["G"], ["G"], [(8, "G"), (10, "G")], ["S", "A", "B"],
-         (2, 0, 2)),
-        ("G", [(8, "G"), (10, "G")], [], [], [(10, "G")], ["S", "A", "B", "G"], (8, 0, 8)),
+         (2, 0, 2), "B", "G: padre A"),
+        ("G", [(8, "G"), (10, "G")], [], [], [(10, "G")], ["S", "A", "B", "G"], (8, 0, 8),
+         "A", ""),
     ]
     assert len(res.pasos) == len(esperado)
     for i, (paso, fila) in enumerate(zip(res.pasos, esperado)):
-        actual, antes, vecinos, agregados, despues, visitados, (g, h, f) = fila
+        actual, antes, vecinos, agregados, despues, visitados, (g, h, f), padre, cambios = fila
         assert paso.iteracion == i and paso.actual == actual
         assert paso.frontera_antes == [(float(a), n) for a, n in antes]
         assert paso.vecinos == vecinos and paso.agregados == agregados
         assert paso.frontera_despues == [(float(a), n) for a, n in despues]
         assert paso.visitados == visitados
-        assert paso.extra == {"g": float(g), "h": float(h), "f": float(f)}
+        assert paso.extra == {
+            "g": float(g),
+            "h": float(h),
+            "f": float(f),
+            "padre": padre,
+            "Actualización de padres": cambios,
+        }
 
 
 def test_la_tabla_de_una_reapertura_repite_el_nodo_y_visitados_no():
     esp = _reapertura()
     tabla, _ = pasos_a_dataframe(a_estrella(esp, "S", "G"), esp)
-    assert tabla["Nodo actual"].tolist() == ["S", "A", "B", "A", "G"]
-    assert tabla["Iteración"].tolist() == [0, 1, 2, 3, 4]
+    assert tabla["Nodo expandido"].tolist() == ["S", "A", "B", "A", "G"]
+    assert tabla["Paso"].tolist() == [0, 1, 2, 3, 4]
     assert tabla["g"].tolist() == [0.0, 4.0, 1.0, 2.0, 8.0]
     assert tabla["Visitados"].tolist() == [
         "[S]", "[S, A]", "[S, A, B]", "[S, A, B]", "[S, A, B, G]",
@@ -274,7 +287,7 @@ def test_las_entradas_ignoradas_no_son_filas_ni_consumen_iteracion():
     assert [paso.iteracion for paso in res.pasos] == [0, 1, 2, 3, 4, 5]
     assert [paso.actual for paso in res.pasos] == res.orden_expansion
     tabla, _ = pasos_a_dataframe(res, esp)
-    assert tabla["Iteración"].tolist() == [0, 1, 2, 3, 4, 5] and len(tabla) == res.expansiones
+    assert tabla["Paso"].tolist() == [0, 1, 2, 3, 4, 5] and len(tabla) == res.expansiones
     # La cola de antes de extraer G ya no lleva la entrada obsoleta que se acaba de ignorar
     # (Q, sin h, espera al final con f = ∞).
     assert res.pasos[-2].frontera_despues == [(9.0, "X"), (22.0, "G"), (24.0, "G"), (math.inf, "Q")]
@@ -317,7 +330,9 @@ def test_un_nodo_sin_h_vale_infinito_y_se_ve_en_la_tabla():
     # N1 y N2 valen f = ∞ y se desempatan por nombre; Z (g = 2, f = 2) sale en cuanto entra.
     assert res.orden_expansion == ["A", "N1", "Z"]
     assert res.notas == [PREFIJO_SIN_H + "N1, N2"]
-    assert res.pasos[1].extra == {"g": 1.0, "h": math.inf, "f": math.inf}
+    assert res.pasos[1].extra == {
+        "g": 1.0, "h": math.inf, "f": math.inf, "padre": "A", "Actualización de padres": "Z: padre N1",
+    }
 
     tabla, _ = pasos_a_dataframe(res, esp)
     assert list(tabla.columns) == COLUMNAS_ASTAR
@@ -356,7 +371,9 @@ def test_el_objetivo_sin_h_vale_cero_y_se_encuentra_por_su_f_no_al_final():
     assert res.ruta == ["A", "Z"] and res.costo == 1.0
     assert res.orden_expansion == ["A", "Z"]
     assert res.notas == [nota_objetivo_sin_h("Z")]
-    assert res.pasos[-1].extra == {"g": 1.0, "h": 0.0, "f": 1.0}
+    assert res.pasos[-1].extra == {
+        "g": 1.0, "h": 0.0, "f": 1.0, "padre": "A", "Actualización de padres": "",
+    }
 
 
 # --- orden final de las notas ---
@@ -426,7 +443,9 @@ def test_inicio_igual_objetivo():
     (paso,) = res.pasos
     assert paso.frontera_antes == [(0.0, "H")]
     assert paso.vecinos == [] and paso.agregados == [] and paso.frontera_despues == []
-    assert paso.extra == {"g": 0.0, "h": 0.0, "f": 0.0}
+    assert paso.extra == {
+        "g": 0.0, "h": 0.0, "f": 0.0, "padre": None, "Actualización de padres": "",
+    }
     assert res.notas == []
 
 
@@ -436,7 +455,11 @@ def test_inicio_igual_objetivo():
 def test_columnas_de_a_estrella():
     assert COLUMNAS_POR_ALGORITMO["A*"] == COLUMNAS_ASTAR
     # Las de BFS con g, h y f tras el nodo actual.
-    assert COLUMNAS_POR_ALGORITMO["BFS"] == [c for c in COLUMNAS_ASTAR if c not in ("g", "h", "f")]
+    assert COLUMNAS_POR_ALGORITMO["BFS"] == [
+        "Nodo extraído" if c == "Nodo expandido" else c
+        for c in COLUMNAS_ASTAR
+        if c not in ("g", "h", "f", "Actualización de padres")
+    ]
     assert COLUMNAS_POR_ALGORITMO["A*"] is not COLUMNAS_POR_ALGORITMO["Greedy"]
 
 
@@ -454,13 +477,15 @@ def test_tabla():
     assert tabla["f"].tolist() == [8.0, 9.0, 9.0, 9.0]
     for columna in ("g", "h", "f"):
         assert tabla[columna].dtype == float, columna
-    assert tabla["Iteración"].dtype == int
-    assert tabla["Nodo actual"].tolist() == ["A", "C", "F", "H"]
+    assert tabla["Paso"].dtype == int
+    assert tabla["Nodo expandido"].tolist() == ["A", "C", "F", "H"]
 
     assert tabla.iloc[0].to_dict() == {
-        "Iteración": 0,
+        "Paso": 0,
         "Frontera antes": "[(8, A)]",
-        "Nodo actual": "A",
+        "Nodo expandido": "A",
+        "Padre": "—",
+        "Actualización de padres": "B: padre A, C: padre A",
         "g": 0.0,
         "h": 8.0,
         "f": 8.0,
@@ -470,9 +495,11 @@ def test_tabla():
         "Visitados": "[A]",
     }
     assert tabla.iloc[1].to_dict() == {
-        "Iteración": 1,
+        "Paso": 1,
         "Frontera antes": "[(9, C), (12, B)]",
-        "Nodo actual": "C",
+        "Nodo expandido": "C",
+        "Padre": "A",
+        "Actualización de padres": "E: padre C, F: padre C",
         "g": 5.0,
         "h": 4.0,
         "f": 9.0,
@@ -483,9 +510,11 @@ def test_tabla():
     }
     # La fila del objetivo no expande: sin vecinos, pero con la frontera de antes.
     assert tabla.iloc[3].to_dict() == {
-        "Iteración": 3,
+        "Paso": 3,
         "Frontera antes": "[(9, H), (10, E), (12, B)]",
-        "Nodo actual": "H",
+        "Nodo expandido": "H",
+        "Padre": "F",
+        "Actualización de padres": "",
         "g": 9.0,
         "h": 0.0,
         "f": 9.0,
@@ -506,9 +535,11 @@ def test_tabla_en_laberinto():
     for columna in COLUMNAS_ASTAR:
         assert tabla[columna].notna().any(), columna
     assert tabla.iloc[0].to_dict() == {
-        "Iteración": 0,
+        "Paso": 0,
         "Frontera antes": "[(6, (0, 0))]",
-        "Nodo actual": "(0, 0)",
+        "Nodo expandido": "(0, 0)",
+        "Padre": "—",
+        "Actualización de padres": "(0, 1): padre (0, 0)",
         "g": 0.0,
         "h": 6.0,
         "f": 6.0,
@@ -532,6 +563,7 @@ def test_pasos_en_crudo_son_floats_y_no_comparten_listas():
     assert res.pasos[-1].visitados == res.orden_expansion
     for paso in res.pasos:
         assert all(isinstance(paso.extra[clave], float) for clave in ("g", "h", "f"))
+        assert isinstance(paso.extra["Actualización de padres"], str)
         assert all(isinstance(f, float) for f, _nodo in paso.frontera_antes + paso.frontera_despues)
     for anterior, siguiente in zip(res.pasos, res.pasos[1:]):
         assert anterior.frontera_despues is not siguiente.frontera_antes
@@ -601,7 +633,7 @@ def test_nombres_que_parecen_numeros_o_markdown_desempatan_por_texto_y_se_serial
     assert res.orden_expansion == ["S", "**n**", "10", "9", "[x]", "a b", "∞", "G"]
     assert res.ruta[0] == "S" and res.ruta[-1] == "G" and res.costo == 3.0
     tabla, _ = pasos_a_dataframe(res, esp)
-    assert tabla["Nodo actual"].tolist() == res.orden_expansion
+    assert tabla["Nodo expandido"].tolist() == res.orden_expansion
     assert tabla.iloc[0]["Frontera después"] == (
         "[(2, **n**), (2, 10), (2, 9), (2, [x]), (2, a b), (2, ∞)]"
     )
@@ -720,8 +752,14 @@ def _referencia(adyacencia, valores, inicio, objetivo):
             visitados.append(nodo)
         vecinos = [] if nodo == objetivo else list(adyacencia[nodo].items())
         agregados = []
+        padre_del_nodo = padre[nodo]
+        cambios = []
         for vecino, costo in vecinos:
             if vecino not in mejor_g or g + costo < mejor_g[vecino]:
+                if vecino in padre and padre[vecino] != nodo:
+                    cambios.append(f"{vecino}: padre {padre[vecino]} → {nodo}")
+                else:
+                    cambios.append(f"{vecino}: padre {nodo}")
                 mejor_g[vecino] = g + costo
                 padre[vecino] = nodo
                 abiertas.append((g + costo + h(vecino), h(vecino), vecino, g + costo))
@@ -736,7 +774,13 @@ def _referencia(adyacencia, valores, inicio, objetivo):
                 agregados=agregados,
                 frontera_despues=[(f2, n2) for f2, _h2, n2, _g in sorted(abiertas)],
                 visitados=list(visitados),
-                extra={"g": g, "h": h_nodo, "f": f},
+                extra={
+                    "g": g,
+                    "h": h_nodo,
+                    "f": f,
+                    "padre": padre_del_nodo,
+                    "Actualización de padres": ", ".join(cambios),
+                },
             )
         )
         if nodo == objetivo:
@@ -1028,3 +1072,22 @@ def test_el_registro_ejecuta_el_algoritmo():
     assert res.ruta == ["A", "C", "F", "H"]
     with pytest.raises(ValueError, match="heurística"):
         algoritmo.funcion(espacio_grafo({"A": ["B"], "B": []}), "A", "B")
+
+
+def test_actualizacion_de_padres_astar():
+    # El grafo del manual §4.2 con h = 0: A* se comporta como UCS y C cambia de padre.
+    adyacencia = {
+        "A": {"B": 2, "C": 4}, "B": {"A": 2, "D": 3}, "C": {"A": 4, "D": 1}, "D": {"B": 3, "C": 1},
+    }
+    esp = espacio_grafo_con_heuristica(adyacencia, "C", {"A": 0, "B": 0, "C": 0, "D": 0})
+    res = a_estrella(esp, "B", "C")
+    tabla, _ = pasos_a_dataframe(res, esp)
+    assert tabla["Nodo expandido"].tolist() == ["B", "A", "D", "C"]
+    assert tabla["Padre"].tolist() == ["—", "B", "B", "D"]
+    assert tabla["Actualización de padres"].tolist() == [
+        "A: padre B, D: padre B",
+        "C: padre A",
+        "C: padre A → D",
+        "",
+    ]
+    assert res.pasos[3].extra["padre"] == "D"

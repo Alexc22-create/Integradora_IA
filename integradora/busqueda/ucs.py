@@ -48,7 +48,9 @@ def ucs(
 
     Cada ``Paso`` guarda en ``extra`` ``g`` (el costo acumulado del nodo actual),
     ``mejor_costo`` (una copia del mapa de mejores costos conocidos tras ese paso) y
-    los textos de las columnas ``Vecinos con nuevo costo`` y ``Mejoras``. Su
+    ``padre`` (el del nodo actual) y los textos de las columnas ``Vecinos con nuevo costo`` y
+    ``Actualización de costos y padres`` (``E: 9 → 6 (padre B → C)``: los vecinos descubiertos o
+    mejorados, con el padre que tenían y el que tienen ahora). Su
     ``frontera_antes`` y su ``frontera_despues`` son la cola como lista ordenada de
     ``(g, nodo)`` (el ``sorted(frontera)`` del notebook), con las entradas obsoletas
     que aún no se hayan extraído; ``visitados`` son los nodos ya expandidos.
@@ -120,10 +122,11 @@ def ucs(
             break
 
         orden_expansion.append(actual)
+        padre_del_actual = padre[actual]  # el que le dio su mejor costo; no cambia al expandirlo
 
         agregados: list[Estado] = []
         nuevos_costos: dict[Estado, float] = {}
-        mejoras: list[str] = []
+        actualizaciones: list[str] = []
         for vecino, costo_arista in vecinos_con_costo:
             nuevo_costo = costo_actual + costo_arista
             nuevos_costos[vecino] = nuevo_costo
@@ -132,17 +135,28 @@ def ucs(
             # actualizamos
             if vecino not in mejor_costo or nuevo_costo < mejor_costo[vecino]:
                 costo_anterior = mejor_costo.get(vecino)
+                padre_anterior = padre.get(vecino)
                 mejor_costo[vecino] = nuevo_costo
                 padre[vecino] = actual
                 heapq.heappush(frontera, (nuevo_costo, vecino))
                 agregados.append(vecino)
                 destino = espacio.nombre(vecino)
+                nombre_actual = espacio.nombre(actual)
                 if costo_anterior is None:
-                    mejoras.append(f"{destino}: {formatear_numero(nuevo_costo)}")
+                    actualizaciones.append(
+                        f"{destino}: {formatear_numero(nuevo_costo)} (padre {nombre_actual})"
+                    )
                 else:
-                    mejoras.append(
+                    # El padre solo se muestra cambiado si cambió (un nodo reabierto puede mejorar
+                    # su costo con el mismo padre).
+                    cambio = (
+                        nombre_actual
+                        if padre_anterior == actual
+                        else f"{espacio.nombre(padre_anterior)} → {nombre_actual}"
+                    )
+                    actualizaciones.append(
                         f"{destino}: {formatear_numero(costo_anterior)} → "
-                        f"{formatear_numero(nuevo_costo)}"
+                        f"{formatear_numero(nuevo_costo)} (padre {cambio})"
                     )
         generados += len(agregados)
 
@@ -158,9 +172,10 @@ def ucs(
                     visitados=list(orden_expansion),
                     extra={
                         "g": costo_actual,
+                        "padre": padre_del_actual,
                         "mejor_costo": dict(mejor_costo),
                         "Vecinos con nuevo costo": nuevos_costos,
-                        "Mejoras": ", ".join(mejoras),
+                        "Actualización de costos y padres": ", ".join(actualizaciones),
                     },
                 )
             )

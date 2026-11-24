@@ -98,7 +98,8 @@ def a_estrella(
     """Busca la ruta de menor costo de ``inicio`` a ``objetivo`` guiándose por ``f = g + h``.
 
     Cada ``Paso`` guarda en ``extra`` el ``g`` (el costo acumulado del nodo actual), su
-    ``h`` y su ``f``. Su ``frontera_antes`` y su ``frontera_despues`` son la cola como lista
+    ``h``, su ``f``, su ``padre`` y el texto de la columna ``Actualización de padres``
+    (``C: padre A → D``: los vecinos que entraron a la cola, con el padre que tenían y el nuevo). Su ``frontera_antes`` y su ``frontera_despues`` son la cola como lista
     de pares ``(f, nodo)`` en el orden en que saldrían de ella (por f, luego h, luego nodo),
     con las entradas obsoletas que aún no se hayan extraído;
     ``vecinos`` son todos los vecinos del nodo actual, ``agregados`` los que entraron a la
@@ -212,13 +213,24 @@ def a_estrella(
         else:
             visitados[actual] = None
 
+        padre_del_actual = padre[actual]  # el de su mejor g; no cambia al expandirlo
         agregados: list[Estado] = []
+        actualizaciones: list[str] = []
         for vecino, costo_arista in vecinos_con_costo:
             nuevo_g = g_actual + costo_arista
 
             # Si es la primera vez que vemos el nodo o encontramos una ruta más barata,
             # actualizamos (también si el nodo ya se expandió: se reabre).
             if vecino not in mejor_g or nuevo_g < mejor_g[vecino]:
+                if vecino in padre and padre[vecino] != actual:  # cambia de padre
+                    actualizaciones.append(
+                        f"{espacio.nombre(vecino)}: padre {espacio.nombre(padre[vecino])} → "
+                        f"{espacio.nombre(actual)}"
+                    )
+                else:
+                    actualizaciones.append(
+                        f"{espacio.nombre(vecino)}: padre {espacio.nombre(actual)}"
+                    )
                 mejor_g[vecino] = nuevo_g
                 padre[vecino] = actual
                 h_vecino = calcular_h(vecino)
@@ -240,7 +252,13 @@ def a_estrella(
                     agregados=agregados,
                     frontera_despues=ordenada,
                     visitados=list(visitados),
-                    extra={"g": g_actual, "h": h_actual, "f": f_actual},
+                    extra={
+                        "g": g_actual,
+                        "h": h_actual,
+                        "f": f_actual,
+                        "padre": padre_del_actual,
+                        "Actualización de padres": ", ".join(actualizaciones),
+                    },
                 )
             )
         else:
