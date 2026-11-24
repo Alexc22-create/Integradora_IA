@@ -45,7 +45,7 @@ explorado. Apágalo para volver al resultado completo con la ruta.
 | Pregunta | Respuesta |
 |---|---|
 | ¿Por qué recomendó UCS y no BFS? | Porque el grafo tiene costos y se priorizó el menor costo (regla en el panel de reglas). BFS minimiza pasos, no costo. |
-| ¿Qué es la frontera? | Los nodos descubiertos que aún no se expanden; en la tabla es la columna *Frontera* y en el paso a paso, lo amarillo. |
+| ¿Qué es la frontera? | Los nodos descubiertos que aún no se expanden; en la tabla son las columnas *Frontera antes* y *Frontera después* y en el paso a paso, lo amarillo. |
 | ¿Cómo se desempata en A*? | Menor `f`; a igual `f`, menor `h`; a igual `h`, el nombre del nodo. |
 | ¿Dónde están las reglas IF–THEN? | `integradora/experto/reglas.py`; se exportan con `python -m integradora.experto.exportar reglas.md`. |
 | ¿Qué pasa con un ciclo? | Cada algoritmo guarda lo ya visitado (o el mejor costo) y no vuelve a expandirlo. |

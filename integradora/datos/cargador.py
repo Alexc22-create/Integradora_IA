@@ -15,6 +15,7 @@ from pathlib import Path, PurePath
 from typing import Callable, Literal
 
 from integradora.datos.modelos import (
+    agregar_inversas,
     ProblemaPaisaje,
     contar_alcanzables as _contar_alcanzables,
     es_arbol as _es_arbol,
@@ -515,6 +516,24 @@ def _leer_posiciones(
     return posiciones or None
 
 
+def _avisar_costos_distintos(lector: _Lector, adyacencia: dict[str, dict[str, float]]) -> None:
+    """Avisa de las aristas de un grafo "no dirigido" que cuestan distinto según el sentido."""
+    distintas: list[str] = []
+    for origen, destinos in adyacencia.items():
+        for destino, costo in destinos.items():
+            inverso = adyacencia.get(destino, {}).get(origen)
+            if inverso is not None and inverso != costo and origen < destino:
+                distintas.append(f'{origen}→{destino}: {costo:g} y {destino}→{origen}: {inverso:g}')
+    if distintas:
+        lector.advertencia(
+            "dirigido",
+            'El archivo declara "dirigido": false (no dirigido), pero estas aristas cuestan '
+            f"distinto según el sentido ({'; '.join(distintas[:5])}"
+            f"{'; …' if len(distintas) > 5 else ''}). Se conserva cada costo tal como está escrito.",
+            'Si el costo debe ser el mismo en los dos sentidos, corrígelo; si no, declara "dirigido": true.',
+        )
+
+
 def _construir_grafo(
     lector: _Lector, crudo: dict, forma: str, extras: dict
 ) -> ProblemaGrafo | None:
@@ -529,6 +548,10 @@ def _construir_grafo(
         if isinstance(extras["dirigido"], bool):
             dirigido = extras["dirigido"]  # el campo fuerza el valor calculado
             declarada = True
+            if not dirigido:
+                _avisar_costos_distintos(lector, adyacencia)
+                # "no dirigido" se cumple: cada arista se recorre en los dos sentidos
+                adyacencia = agregar_inversas(adyacencia)
         else:
             lector.advertencia(
                 "dirigido",

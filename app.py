@@ -291,6 +291,17 @@ def olvidar_ejecucion(archivo: str) -> None:
         del st.session_state["ultima_ejecucion"]
 
 
+def olvidar_ajustes(archivo: str) -> None:
+    """Borra el estado de los widgets de ``archivo`` (claves ``<campo>::archivo[::algoritmo]``).
+
+    Se llama cuando el archivo se retira o se vuelve a subir con otro contenido: los campos
+    vuelven a lo que dice el archivo nuevo en vez de arrastrar lo que se eligió en el viejo.
+    """
+    patron = re.compile(rf"[a-z_]+::{re.escape(archivo)}(::.*)?", re.DOTALL)
+    for clave in [clave for clave in st.session_state.keys() if patron.fullmatch(str(clave))]:
+        del st.session_state[clave]
+
+
 def sincronizar_subidos(subidos: list, ejemplos: list[str]) -> None:
     """Carga cada archivo subido una sola vez y retira los que se quitaron del cargador.
 
@@ -312,11 +323,13 @@ def sincronizar_subidos(subidos: list, ejemplos: list[str]) -> None:
         del cargados[nombre]
         archivos.pop(nombre, None)
         olvidar_ejecucion(nombre)
+        olvidar_ajustes(nombre)
     for nombre, subido in actuales.items():
         if cargados.get(nombre) != subido.file_id:  # nuevo, o el mismo nombre con otro contenido
             archivos[nombre] = cargar_archivo(subido.name, subido.getvalue())
             cargados[nombre] = subido.file_id
             olvidar_ejecucion(nombre)
+            olvidar_ajustes(nombre)
 
 
 def reiniciar() -> None:

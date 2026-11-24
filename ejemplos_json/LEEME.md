@@ -36,5 +36,5 @@ casos de prueba del manual (§10); los demás muestran otros formatos admitidos.
 | `grafo_costos_notas.json` | Otro grafo ponderado de 8 nodos, con costos distintos de `grafo_costos.json`. |
 | `grafo_extendido.json` | Formato extendido (`"tipo": "grafo"`) con costos, heurística, posiciones, inicio y objetivo. |
 | `laberinto_clase.json` | Laberinto de 10 × 12 con inicio y objetivo. |
-| `laberinto_notas.json` | Laberinto de 4 × 4 sin inicio ni objetivo: la app los pregunta. |
+| `laberinto_notas.json` | Laberinto de 4 × 4 sin inicio ni objetivo: la app propone las esquinas (superior izquierda e inferior derecha) y se pueden cambiar. |
 | `laberinto_8_movimientos.json` | Laberinto con movimientos en 8 direcciones y costo diagonal propio. |

@@ -82,6 +82,10 @@ en [`ejemplos_json/LEEME.md`](ejemplos_json/LEEME.md). La app acepta `.json`, `.
 }
 ```
 
+Con `"dirigido": false` basta escribir cada arista una vez: la inversa se agrega con el mismo
+costo (si ya estaba escrita con otro costo, se conserva y se avisa). Sin el campo, la app
+pregunta la dirección.
+
 **Laberinto** (`0` libre, `1` pared; `[fila, columna]`; `movimientos` 4 u 8 es opcional):
 
 ```json
@@ -153,8 +157,10 @@ python -m integradora.experto.exportar reglas.md   # sin argumento, la imprime
 
 ## Convenciones que conviene conocer
 
-- **Orden de los vecinos.** En un grafo, alfabético; en un laberinto, arriba, abajo,
-  izquierda, derecha y, con 8 movimientos, las cuatro diagonales.
+- **Orden de los vecinos.** En un grafo, el orden del archivo (con `{"A": ["C", "B"]}`, BFS
+  expande primero C y luego B); el nombre del nodo solo desempata en UCS, Greedy y A\*.
+  En un laberinto, arriba, abajo, izquierda, derecha y, con 8 movimientos, las cuatro
+  diagonales.
 - **Diagonales.** Con 8 movimientos se permite cruzar entre dos paredes que se tocan por la
   esquina; la interfaz lo avisa junto al selector.
 - **Desempate en A\*.** Sale primero la menor `f = g + h`; a igual `f`, la menor `h` (la más

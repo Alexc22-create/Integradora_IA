@@ -635,3 +635,44 @@ def test_un_costo_infinito_en_el_laberinto_no_se_acepta():
     # 1e999 lo rechaza ya el lector de archivos (no es un número finito).
     resultado = cargar_texto('{"laberinto": [[0, 0]], "costo_movimiento": 1e999}')
     assert resultado.ok is False and resultado.problema is None and _errores(resultado)
+
+
+# ---------------------------------------------------------------------------
+# "dirigido": false se cumple: las aristas escritas en un solo sentido se recorren en ambos
+# ---------------------------------------------------------------------------
+
+UNA_SOLA_VEZ = (
+    '{"tipo": "grafo", "dirigido": false,'
+    ' "grafo": {"A": {"B": 2, "C": 4}, "B": {"D": 3}, "C": {"D": 1}, "D": {}}}'
+)
+
+
+def test_dirigido_false_agrega_las_aristas_inversas_que_faltan():
+    resultado = cargar_texto(UNA_SOLA_VEZ)
+    problema = resultado.problema
+    assert resultado.ok and resultado.incidencias == []
+    assert problema.dirigido is False and problema.direccion_declarada is True
+    assert problema.adyacencia["D"] == {"B": 3.0, "C": 1.0}
+    assert problema.adyacencia["B"] == {"A": 2.0, "D": 3.0}
+    assert problema.es_simetrico
+
+
+def test_dirigido_false_con_costos_distintos_conserva_cada_costo_y_avisa():
+    resultado = cargar_texto('{"dirigido": false, "grafo": {"A": {"B": 2}, "B": {"A": 5}}}')
+    assert resultado.ok
+    assert resultado.problema.adyacencia == {"A": {"B": 2.0}, "B": {"A": 5.0}}
+    (aviso,) = _advertencias(resultado)
+    assert "no dirigido" in aviso.mensaje and "A" in aviso.mensaje and "B" in aviso.mensaje
+    assert "2" in aviso.mensaje and "5" in aviso.mensaje
+
+
+def test_dirigido_false_arbol_con_cada_arista_una_vez_sigue_siendo_arbol():
+    texto = '{"tipo": "arbol", "dirigido": false, "grafo": {"A": ["B", "C"], "B": [], "C": []}}'
+    resultado = cargar_texto(texto)
+    assert resultado.ok and resultado.problema.tipo == "arbol"
+    assert resultado.problema.adyacencia["B"] == {"A": 1.0}
+
+
+def test_dirigido_true_no_agrega_nada():
+    resultado = cargar_texto(UNA_SOLA_VEZ.replace("false", "true"))
+    assert resultado.problema.adyacencia["D"] == {}

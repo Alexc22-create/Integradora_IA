@@ -69,6 +69,20 @@ def es_arbol(adyacencia: dict[str, dict[str, float]], dirigido: bool) -> bool:
     return contar_alcanzables(next(iter(adyacencia)), vecinos) == len(adyacencia)
 
 
+def agregar_inversas(
+    adyacencia: dict[str, dict[str, float]]
+) -> dict[str, dict[str, float]]:
+    """Copia de la adyacencia con la arista inversa (mismo costo) de toda arista que no la tenga.
+
+    Las inversas que ya existen no se tocan, aunque cuesten otra cosa. No modifica la entrada.
+    """
+    copia = copy.deepcopy(adyacencia)
+    for origen, destinos in adyacencia.items():
+        for destino, costo in destinos.items():
+            copia.setdefault(destino, {}).setdefault(origen, costo)
+    return copia
+
+
 @dataclass
 class ProblemaGrafo:
     """Grafo o árbol como lista de adyacencia ``{origen: {destino: costo}}``.
@@ -105,11 +119,7 @@ class ProblemaGrafo:
         ``direccion_declarada`` queda en ``True`` y ``tipo`` se vuelve a calcular. No
         modifica el original.
         """
-        adyacencia = copy.deepcopy(self.adyacencia)
-        if not dirigido:
-            for origen, destinos in self.adyacencia.items():
-                for destino, costo in destinos.items():
-                    adyacencia.setdefault(destino, {}).setdefault(origen, costo)
+        adyacencia = copy.deepcopy(self.adyacencia) if dirigido else agregar_inversas(self.adyacencia)
         return replace(
             self,
             adyacencia=adyacencia,

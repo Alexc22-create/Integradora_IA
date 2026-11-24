@@ -3111,3 +3111,73 @@ def test_la_optimizacion_no_tiene_paso_a_paso():
     at = abrir(OPT)
     ejecutar(at)
     assert not at.exception and len(at.toggle) == 0 and len(at.slider) == 0
+
+
+def test_dirigido_false_en_el_archivo_se_busca_como_no_dirigido():
+    """Una arista escrita una sola vez en un archivo "no dirigido" se recorre en los dos sentidos."""
+    nombre = "una_vez.json"
+    texto = (
+        '{"tipo": "grafo", "dirigido": false,'
+        ' "grafo": {"A": {"B": 2, "C": 4}, "B": {"D": 3}, "C": {"D": 1}, "D": {}},'
+        ' "inicio": "D", "objetivo": "A"}'
+    )
+    at = abrir(nombre, archivos=subida(nombre, texto))
+    elegir_solo(at, nombre, ["BFS", "UCS"])
+    ejecutar(at)
+    assert not at.exception and len(at.error) == 0
+    assert not any("No existe ruta" in texto_ for texto_ in textos_markdown(at))
+    rutas = [exito.value for exito in at.success]
+    assert rutas[0] == "Ruta: D → B → A" and rutas[1] == "Ruta: D → C → A"  # BFS y UCS
+
+
+def test_resubir_un_archivo_con_otro_contenido_restablece_sus_ajustes():
+    """Con el mismo nombre pero otro contenido, los campos vuelven a lo que dice el archivo nuevo."""
+    nombre = "g.json"
+    viejo = (
+        '{"tipo": "grafo", "grafo": {"A": ["B"], "B": ["C"], "C": []},'
+        ' "inicio": "A", "objetivo": "C"}'
+    )
+    nuevo = (
+        '{"tipo": "grafo", "grafo": {"A": ["B", "C"], "B": [], "C": []},'
+        ' "inicio": "A", "objetivo": "B"}'
+    )
+    at = nueva_app()
+    at.file_uploader[0].set_value([(nombre, viejo.encode(), "application/json")]).run()
+    elegir_archivo(at, nombre)
+    elegir_nodos(at, nombre, "B", "C")  # el usuario cambia lo que el archivo declaraba
+
+    at.file_uploader[0].set_value([(nombre, nuevo.encode(), "application/json")]).run()
+    assert not at.exception and len(at.error) == 0
+    assert at.selectbox(key=f"inicio::{nombre}").value == "A"  # lo que declara el archivo nuevo
+    assert at.selectbox(key=f"objetivo::{nombre}").value == "B"
+
+
+def test_resubir_un_archivo_de_optimizacion_restablece_los_parametros_del_genetico():
+    nombre = "o.json"
+    at = nueva_app()
+    at.file_uploader[0].set_value(
+        [(nombre, funcion_en_json("-(x - 3)**2").encode(), "application/json")]
+    ).run()
+    elegir_archivo(at, nombre)
+    ajustar(at, nombre, poblacion=30)
+    assert at.number_input(key=f"ga_poblacion::{nombre}").value == 30
+
+    otro = funcion_en_json("-(x - 1)**2 + 4")
+    at.file_uploader[0].set_value([(nombre, otro.encode(), "application/json")]).run()
+    assert not at.exception and len(at.error) == 0
+    assert at.number_input(key=f"ga_poblacion::{nombre}").value == PARAMETROS_BASE["poblacion"]
+
+
+def test_resubir_el_mismo_contenido_no_toca_los_ajustes_de_otros_archivos():
+    at = nueva_app()
+    at.file_uploader[0].set_value(
+        [("o.json", funcion_en_json("-(x - 3)**2").encode(), "application/json")]
+    ).run()
+    elegir_archivo(at, OPT)
+    ajustar(at, OPT, poblacion=30)
+
+    at.file_uploader[0].set_value(
+        [("o.json", funcion_en_json("-(x - 1)**2 + 4").encode(), "application/json")]
+    ).run()
+    elegir_archivo(at, OPT)
+    assert at.number_input(key=f"ga_poblacion::{OPT}").value == 30  # el ejemplo no se toca

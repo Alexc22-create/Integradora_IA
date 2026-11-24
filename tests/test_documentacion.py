@@ -112,3 +112,45 @@ def test_la_guia_nombra_solo_ejemplos_que_existen_y_cubre_los_del_manual():
 def test_la_guia_advierte_del_riesgo_de_hill_climbing():
     texto = GUIA.read_text(encoding="utf-8")
     assert "Hill Climbing" in texto and "riesgo" in texto.lower()
+
+
+# ---------------------------------------------------------------------------
+# Lo que dice la documentación coincide con lo que hace el programa
+# ---------------------------------------------------------------------------
+
+LEEME = RAIZ / "ejemplos_json" / "LEEME.md"
+
+
+def test_el_readme_dice_el_orden_real_de_los_vecinos():
+    """Los vecinos se visitan en el orden del archivo; el nombre solo desempata (UCS, Greedy, A*)."""
+    from integradora.busqueda import ALGORITMOS
+    from integradora.busqueda.espacio import crear_espacio
+
+    problema = cargar_texto('{"grafo": {"A": ["C", "B"], "B": ["D"], "C": ["D"], "D": []}}').problema
+    resultado = ALGORITMOS["BFS"].funcion(crear_espacio(problema), "A", "D", registrar=True)
+    assert [paso.actual for paso in resultado.pasos] == ["A", "C", "B", "D"]  # no alfabético
+
+    (vecinos,) = re.findall(r"\*\*Orden de los vecinos\.\*\*(.*?)\n- \*\*", README.read_text(encoding="utf-8"), flags=re.DOTALL)
+    assert "alfabétic" not in vecinos
+    assert "orden del archivo" in vecinos and "desempat" in vecinos
+
+
+def test_la_guia_nombra_las_columnas_reales_de_la_frontera():
+    from integradora.busqueda import ALGORITMOS
+    from integradora.busqueda.espacio import crear_espacio
+    from integradora.busqueda.resultado import pasos_a_dataframe
+
+    problema = cargar_texto('{"grafo": {"A": ["B"], "B": []}}').problema
+    espacio = crear_espacio(problema)
+    resultado = ALGORITMOS["BFS"].funcion(espacio, "A", "B", registrar=True)
+    columnas = pasos_a_dataframe(resultado, espacio)[0].columns.tolist()
+
+    (fila,) = [l for l in GUIA.read_text(encoding="utf-8").splitlines() if "¿Qué es la frontera?" in l]
+    citadas = re.findall(r"\*([^*]+)\*", fila)
+    assert citadas and all(nombre in columnas for nombre in citadas), (citadas, columnas)
+
+
+def test_el_leeme_describe_el_laberinto_sin_extremos_como_lo_trata_la_app():
+    (fila,) = [l for l in LEEME.read_text(encoding="utf-8").splitlines() if "laberinto_notas.json" in l]
+    assert "la app los pregunta" not in fila
+    assert "esquina" in fila
