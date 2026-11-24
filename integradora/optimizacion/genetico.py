@@ -19,6 +19,11 @@ menos que cualquiera (fitness ``-inf``) y nunca es factible; si ninguno se puede
 evaluar, el mejor fitness que se informa es ``nan``.
 
 La corrida es determinista: depende solo de la semilla (``random.Random``).
+
+También resuelve un **paisaje discreto** (``ProblemaPaisaje``, manual §4.5): el individuo es
+``{"x": valor}``, internamente el índice entero del estado (``0 … n-1``) y su fitness es
+``valores[i]``; los cruces y mutaciones trabajan sobre el índice y el resultado siempre
+devuelve un ``x`` del dominio.
 """
 import math
 import random
@@ -27,7 +32,8 @@ from dataclasses import dataclass
 
 import pandas as pd
 
-from integradora.datos.modelos import ParametrosGA, ProblemaOptimizacion
+from integradora.busqueda.resultado import formatear_numero
+from integradora.datos.modelos import ParametrosGA, ProblemaOptimizacion, ProblemaPaisaje
 from integradora.optimizacion.expresiones import compilar_funcion, compilar_restriccion
 
 ALFA_BLX = 0.5
@@ -51,6 +57,7 @@ class FilaGeneracion:
     ``mejor_fitness`` es el valor real de la función en el mejor individuo y
     ``fitness_medio`` su media entre los individuos que cumplen todas las
     restricciones (entre todos los evaluables si ninguno las cumple).
+    ``evaluaciones`` es el acumulado hasta esa generación.
     """
 
     generacion: int
@@ -58,6 +65,7 @@ class FilaGeneracion:
     fitness_medio: float
     mejor_individuo: dict[str, float]
     evaluaciones: int
+    poblacion: int = 0  # tamaño de la población de esa generación
 
 
 @dataclass
@@ -85,7 +93,11 @@ class _Individuo:
 class _Modelo:
     """El problema ya compilado: evalúa, repara y genera individuos."""
 
-    def __init__(self, problema: ProblemaOptimizacion):
+    def __init__(self, problema: ProblemaOptimizacion | ProblemaPaisaje):
+        self.estados: list[float] | None = None  # solo en un paisaje: el x de cada índice
+        if isinstance(problema, ProblemaPaisaje):
+            self._construir_paisaje(problema)
+            return
         self.nombres = list(problema.variables)
         self.funcion = compilar_funcion(problema.funcion, self.nombres)
         self.restricciones = [compilar_restriccion(r, self.nombres) for r in problema.restricciones]
@@ -99,6 +111,24 @@ class _Modelo:
             for v in problema.variables.values()
         ]
         self.sigmas = [FRACCION_SIGMA * (alto - bajo) for bajo, alto in self.limites]
+
+    def _construir_paisaje(self, problema: ProblemaPaisaje) -> None:
+        """Un paisaje es una función de un índice entero: ``valores[i]``, sin restricciones."""
+        valores = problema.valores
+        self.estados = problema.estados
+        self.nombres = ["x"]
+        self.funcion = lambda entorno: valores[int(entorno["x"])]
+        self.restricciones = []
+        self.signo = 1.0 if problema.objetivo == "max" else -1.0
+        self.enteras = [True]
+        self.limites = [(0.0, float(len(valores) - 1))]
+        self.sigmas = [FRACCION_SIGMA * (len(valores) - 1)]
+
+    def como_dict(self, individuo: "_Individuo") -> dict[str, float]:
+        """El individuo con los nombres de sus variables (en un paisaje, el ``x`` del índice)."""
+        if self.estados is not None:
+            return {"x": self.estados[int(individuo.genes[0])]}
+        return dict(zip(self.nombres, individuo.genes))
 
     def evaluar(self, genes: list[float]) -> _Individuo:
         entorno = dict(zip(self.nombres, genes))
@@ -151,10 +181,6 @@ def _torneo(poblacion: list[_Individuo], rng: random.Random) -> _Individuo:
     return mejor
 
 
-def _como_dict(modelo: _Modelo, individuo: _Individuo) -> dict[str, float]:
-    return dict(zip(modelo.nombres, individuo.genes))
-
-
 def _fila(
     modelo: _Modelo, generacion: int, poblacion: list[_Individuo], evaluaciones: int
 ) -> FilaGeneracion:
@@ -163,7 +189,7 @@ def _fila(
     if not valores:
         valores = [i.valor for i in poblacion if math.isfinite(i.valor)]
     medio = math.fsum(valores) / len(valores) if valores else math.nan
-    return FilaGeneracion(generacion, mejor.valor, medio, _como_dict(modelo, mejor), evaluaciones)
+    return FilaGeneracion(generacion, mejor.valor, medio, modelo.como_dict(mejor), evaluaciones, len(poblacion))
 
 
 def _validar_parametros(parametros: ParametrosGA) -> None:
@@ -182,8 +208,11 @@ def _validar_parametros(parametros: ParametrosGA) -> None:
             )
 
 
-def ejecutar_genetico(problema: ProblemaOptimizacion, semilla: int | None = None) -> ResultadoGenetico:
-    """Corre el algoritmo genético; ``semilla=None`` usa ``problema.parametros.semilla``.
+def ejecutar_genetico(
+    problema: ProblemaOptimizacion | ProblemaPaisaje, semilla: int | None = None
+) -> ResultadoGenetico:
+    """Corre el algoritmo genético sobre una función o un paisaje discreto; ``semilla=None``
+    usa ``problema.parametros.semilla``.
 
     Lanza ``ErrorExpresion`` si la función o una restricción no compilan y
     ``ValueError`` si los parámetros no son válidos: ``cargar_texto`` ya lo
@@ -216,11 +245,11 @@ def ejecutar_genetico(problema: ProblemaOptimizacion, semilla: int | None = None
 
     mejor = max(poblacion, key=lambda individuo: individuo.fitness)
     return ResultadoGenetico(
-        mejor_individuo=_como_dict(modelo, mejor),
+        mejor_individuo=modelo.como_dict(mejor),
         mejor_fitness=mejor.valor,
         factible=mejor.violacion <= TOLERANCIA_FACTIBLE,
         generaciones=filas,
-        poblacion_final=[_como_dict(modelo, individuo) for individuo in poblacion],
+        poblacion_final=[modelo.como_dict(individuo) for individuo in poblacion],
         evaluaciones=evaluaciones,
         tiempo_s=max(time.perf_counter() - inicio, _MIN_TIEMPO_S),
         semilla=semilla,
@@ -254,7 +283,7 @@ def _resumen(valores: list[float], objetivo: str) -> dict[str, float]:
 
 
 def comparar_corridas(
-    problema: ProblemaOptimizacion, n: int = 10
+    problema: ProblemaOptimizacion | ProblemaPaisaje, n: int = 10
 ) -> tuple[pd.DataFrame, dict[str, float]]:
     """Corre ``n`` veces con las semillas ``semilla, semilla + 1, …`` y las compara.
 
@@ -277,3 +306,27 @@ def comparar_corridas(
         }
     )
     return tabla, _resumen([r.mejor_fitness for r in resultados], problema.objetivo)
+
+
+def tabla_genetico(resultado: ResultadoGenetico) -> pd.DataFrame:
+    """La tabla por generación del manual §8.2: una fila por generación (la 0 es la población
+    inicial) con el mejor fitness, el fitness promedio, el tamaño de la población, las
+    evaluaciones acumuladas y el mejor individuo escrito como ``x = 8, y = 3``.
+
+    Los fitness son números (``nan`` si no se pudo evaluar); el individuo va como texto
+    para que Streamlit pueda convertir la tabla sin columnas mezcladas.
+    """
+    filas = resultado.generaciones
+    return pd.DataFrame(
+        {
+            "Generación": [fila.generacion for fila in filas],
+            "Mejor fitness": [fila.mejor_fitness for fila in filas],
+            "Fitness promedio": [fila.fitness_medio for fila in filas],
+            "Tamaño de población": [fila.poblacion for fila in filas],
+            "Evaluaciones acumuladas": [fila.evaluaciones for fila in filas],
+            "Mejor individuo": [
+                ", ".join(f"{nombre} = {formatear_numero(valor)}" for nombre, valor in fila.mejor_individuo.items())
+                for fila in filas
+            ],
+        }
+    )

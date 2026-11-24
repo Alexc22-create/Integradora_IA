@@ -7,7 +7,7 @@ import pyarrow as pa
 import pytest
 
 from integradora.datos.cargador import cargar_ejemplo
-from integradora.datos.modelos import ProblemaOptimizacion
+from integradora.datos.modelos import ParametrosGA, ProblemaOptimizacion, ProblemaPaisaje
 from integradora.optimizacion.expresiones import ErrorExpresion
 from integradora.optimizacion.genetico import (
     FilaGeneracion,
@@ -15,6 +15,7 @@ from integradora.optimizacion.genetico import (
     comparar_corridas,
     ejecutar_genetico,
     generacion_de_convergencia,
+    tabla_genetico,
 )
 from tests.utiles import problema_optimizacion
 
@@ -359,3 +360,158 @@ def test_comparar_diez_corridas_tarda_poco(ejemplo):
 def test_el_resultado_es_un_dataframe(ejemplo):
     tabla, _ = comparar_corridas(ejemplo, 2)
     assert isinstance(tabla, pd.DataFrame)
+
+
+# ---------------------------------------------------------------------------
+# Paisaje discreto (manual §4.5) y tabla por generación (manual §8.2)
+# ---------------------------------------------------------------------------
+
+COLUMNAS_TABLA = [
+    "Generación",
+    "Mejor fitness",
+    "Fitness promedio",
+    "Tamaño de población",
+    "Evaluaciones acumuladas",
+    "Mejor individuo",
+]
+
+
+def paisaje_manual(objetivo: str = "max", **parametros) -> ProblemaPaisaje:
+    """El paisaje del manual: pico local 9 en x=3 y máximo global 12 en x=8."""
+    problema = ProblemaPaisaje(
+        0.0, 10.0, 1.0, [1.0, 3.0, 7.0, 9.0, 6.0, 4.0, 5.0, 8.0, 12.0, 10.0, 7.0], objetivo
+    )
+    for nombre, valor in parametros.items():
+        setattr(problema.parametros, nombre, valor)
+    return problema
+
+
+def test_paisaje_encuentra_el_maximo_global():
+    resultado = ejecutar_genetico(paisaje_manual())
+    assert resultado.mejor_fitness == 12.0
+    assert resultado.mejor_individuo == {"x": 8.0}
+    assert resultado.factible is True
+
+
+def test_paisaje_minimizar():
+    resultado = ejecutar_genetico(paisaje_manual("min"))
+    assert resultado.mejor_fitness == 1.0
+    assert resultado.mejor_individuo == {"x": 0.0}
+
+
+def test_paisaje_conteos():
+    problema = paisaje_manual(poblacion=12, generaciones=15, elitismo=3)
+    resultado = ejecutar_genetico(problema)
+    assert len(resultado.generaciones) == 16
+    assert resultado.evaluaciones == 12 + 15 * (12 - 3)
+    assert resultado.generaciones[-1].evaluaciones == resultado.evaluaciones
+    assert [fila.poblacion for fila in resultado.generaciones] == [12] * 16
+    assert len(resultado.poblacion_final) == 12
+    assert resultado.semilla == 42
+    assert ejecutar_genetico(problema, semilla=7).semilla == 7
+
+
+def test_paisaje_individuos_en_el_dominio():
+    problema = paisaje_manual(poblacion=30, generaciones=25, prob_mutacion=1.0)
+    resultado = ejecutar_genetico(problema)
+    dominio = {float(x) for x in range(11)}
+    assert all(set(ind) == {"x"} and ind["x"] in dominio for ind in resultado.poblacion_final)
+    assert all(fila.mejor_individuo["x"] in dominio for fila in resultado.generaciones)
+    # el fitness de cada fila es el valor del paisaje en su mejor individuo
+    valores = dict(zip(problema.estados, problema.valores))
+    assert all(fila.mejor_fitness == valores[fila.mejor_individuo["x"]] for fila in resultado.generaciones)
+
+
+def test_paisaje_es_determinista_y_respeta_la_semilla():
+    problema = paisaje_manual()
+    assert ejecutar_genetico(problema, 3).generaciones == ejecutar_genetico(problema, 3).generaciones
+    distintos = {
+        tuple(f.mejor_fitness for f in ejecutar_genetico(problema, semilla).generaciones)
+        for semilla in range(10)
+    }
+    assert len(distintos) > 1
+
+
+def test_paisaje_con_paso_decimal_devuelve_valores_de_x_del_dominio():
+    problema = ProblemaPaisaje(0.0, 1.0, 0.25, [1.0, 5.0, 2.0, 9.0, 3.0])
+    resultado = ejecutar_genetico(problema)
+    assert resultado.mejor_individuo == {"x": 0.75} and resultado.mejor_fitness == 9.0
+    assert all(ind["x"] in problema.estados for ind in resultado.poblacion_final)
+
+
+@pytest.mark.parametrize("valores", [[4.0], [4.0, 9.0]])
+def test_paisaje_diminuto_no_falla(valores):
+    problema = ProblemaPaisaje(0.0, float(len(valores) - 1), 1.0, valores)
+    resultado = ejecutar_genetico(problema)
+    assert resultado.mejor_fitness == max(valores)
+    assert len(resultado.generaciones) == 41
+
+
+def test_paisaje_valores_negativos_y_repetidos():
+    problema = ProblemaPaisaje(-2.0, 2.0, 1.0, [-5.0, -5.0, -1.0, -1.0, -3.0])
+    resultado = ejecutar_genetico(problema)
+    assert resultado.mejor_fitness == -1.0
+    assert resultado.mejor_individuo["x"] in (0.0, 1.0)
+
+
+def test_tabla_genetico_columnas(ejemplo):
+    resultado = ejecutar_genetico(ejemplo)
+    tabla = tabla_genetico(resultado)
+    assert isinstance(tabla, pd.DataFrame)
+    assert list(tabla.columns) == COLUMNAS_TABLA
+    assert len(tabla) == len(resultado.generaciones)
+    assert list(tabla["Generación"]) == list(range(len(resultado.generaciones)))
+    assert list(tabla["Mejor fitness"]) == [f.mejor_fitness for f in resultado.generaciones]
+    assert list(tabla["Fitness promedio"]) == [f.fitness_medio for f in resultado.generaciones]
+    assert set(tabla["Tamaño de población"]) == {ejemplo.parametros.poblacion}
+    assert list(tabla["Evaluaciones acumuladas"]) == [f.evaluaciones for f in resultado.generaciones]
+    primera = resultado.generaciones[0].mejor_individuo
+    assert tabla["Mejor individuo"].iloc[0] == ", ".join(
+        f"{nombre} = {valor:g}" for nombre, valor in primera.items()
+    )
+
+
+def test_tabla_genetico_de_paisaje():
+    tabla = tabla_genetico(ejecutar_genetico(paisaje_manual()))
+    assert list(tabla.columns) == COLUMNAS_TABLA
+    assert set(tabla["Tamaño de población"]) == {20}
+    assert tabla["Mejor individuo"].iloc[-1] == "x = 8"
+    assert tabla["Mejor fitness"].iloc[-1] == 12.0
+
+
+def test_tabla_genetico_arrow(ejemplo):
+    pa.Table.from_pandas(tabla_genetico(ejecutar_genetico(ejemplo)))
+    pa.Table.from_pandas(tabla_genetico(ejecutar_genetico(paisaje_manual())))
+
+
+def test_tabla_genetico_con_fitness_que_no_es_un_numero():
+    nada = problema_optimizacion("1/x", {"x": (0, 0)})  # siempre divide entre cero
+    tabla = tabla_genetico(ejecutar_genetico(nada))
+    assert tabla["Mejor fitness"].isna().all()
+    pa.Table.from_pandas(tabla)
+
+
+def test_comparar_corridas_paisaje():
+    tabla, resumen = comparar_corridas(paisaje_manual(), n=6)
+    assert list(tabla.columns) == COLUMNAS
+    assert list(tabla["Semilla"]) == list(range(42, 48))
+    assert resumen["mejor"] == 12.0 and resumen["peor"] <= resumen["mejor"]
+    assert set(resumen) == {"mejor", "peor", "media", "desviacion"}
+    minimo, resumen_min = comparar_corridas(paisaje_manual("min"), n=3)
+    assert resumen_min["mejor"] == 1.0 and len(minimo) == 3
+    pa.Table.from_pandas(tabla)
+
+
+def test_fila_generacion_trae_el_tamano_de_poblacion(ejemplo):
+    resultado = ejecutar_genetico(ejemplo)
+    assert all(fila.poblacion == ejemplo.parametros.poblacion for fila in resultado.generaciones)
+    assert FilaGeneracion(0, 1.0, 1.0, {"x": 1.0}, 5).poblacion == 0  # valor por omisión
+
+
+def test_parametros_invalidos_tambien_en_el_paisaje():
+    with pytest.raises(ValueError, match="población"):
+        ejecutar_genetico(paisaje_manual(poblacion=1))
+    problema = paisaje_manual()
+    problema.parametros = ParametrosGA(poblacion=20, generaciones=0)
+    with pytest.raises(ValueError, match="generación"):
+        ejecutar_genetico(problema)
