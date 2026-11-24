@@ -1,8 +1,8 @@
-"""Aplicación Streamlit: búsqueda en grafos, árboles y laberintos (Experimento A).
+"""Aplicación Streamlit: búsqueda en grafos, árboles y laberintos (Experimento A) y
+optimización de funciones con el algoritmo genético.
 
 Este archivo solo orquesta la pantalla; ningún algoritmo ni regla vive aquí. Cada bloque de la
-pantalla es una función pequeña, para que las etapas siguientes (genético) añadan bloques sin
-reescribir los que ya existen.
+pantalla es una función pequeña, para añadir bloques sin reescribir los que ya existen.
 
 El flujo, en el orden de la pantalla: resumen e incidencias del archivo, los ajustes del
 problema (la dirección del grafo si el archivo no la declara; los movimientos y su costo en un
@@ -17,6 +17,14 @@ analizar el archivo y a consultar al sistema experto: entre recargas solo se gua
 ejecución y la última recomendación de cada archivo (para saber cuándo reiniciar la lista de
 algoritmos). El botón "Reiniciar" de la barra lateral borra todo lo demás sin recargar la
 página.
+
+Una función de optimización o un paisaje discreto tiene su propia pantalla
+(``pantalla_de_optimizacion``): "Información detectada", la pregunta ¿Maximizar o minimizar?
+(por defecto, lo que dice el archivo), la recomendación (siempre el genético), el experimento
+E5, los seis parámetros del genético (por defecto, los del archivo), el número de corridas y
+Ejecutar. Los parámetros se validan antes de ejecutar y el trabajo total se limita a
+``MAX_EVALUACIONES``. Los resultados son dos pestañas: "Genético" (las seis evidencias del
+manual) y "Comparativa (N corridas)" (el mejor valor de cada corrida, su media y su desviación).
 
 Reglas que atraviesan todo el archivo:
 
@@ -37,6 +45,7 @@ Reglas que atraviesan todo el archivo:
 """
 import dataclasses
 import logging
+import math
 import os
 import re
 from contextlib import contextmanager
@@ -50,6 +59,7 @@ from integradora.busqueda.resultado import (
     PREFIJO_ENTRADA_IGNORADA,
     ResultadoBusqueda,
     condicion_de_terminacion,
+    formatear_numero,
     pasos_a_dataframe,
 )
 from integradora.comparativa.explicacion import (
@@ -73,6 +83,7 @@ from integradora.datos.cargador import (
 )
 from integradora.datos.modelos import (
     Incidencia,
+    ParametrosGA,
     Problema,
     ProblemaGrafo,
     ProblemaLaberinto,
@@ -84,9 +95,22 @@ from integradora.datos.validador import validar_seleccion
 from integradora.experto.experimentos import Experimento, proponer_experimento
 from integradora.experto.hechos import OPCIONES_META, Hechos, analizar
 from integradora.experto.motor import PRIORIDADES, ResultadoInferencia, inferir
+from integradora.optimizacion.genetico import (
+    ResultadoGenetico,
+    cambios_del_mejor,
+    comparar_corridas,
+    condicion_de_terminacion_genetico,
+    ejecutar_genetico,
+    evaluaciones_esperadas,
+    generacion_de_convergencia,
+    tabla_genetico,
+    texto_de_individuo,
+    validar_parametros,
+)
 from integradora.visual.comparativa import dibujar_desempeno
 from integradora.visual.grafo import dibujar_grafo
 from integradora.visual.laberinto import dibujar_laberinto
+from integradora.visual.optimizacion import dibujar_convergencia, dibujar_corridas, dibujar_funcion
 
 LOG = logging.getLogger("integradora.app")
 
@@ -129,6 +153,26 @@ ETIQUETAS_CRITERIO = {
     "tiempo": "Menor tiempo",
 }
 ETIQUETA_DE_LA_EXPLICACION = "Por qué ocurrió (reglas del sistema experto)"
+# Optimización con el algoritmo genético (la única que se ofrece).
+PESTANA_GENETICO = "Genético"
+OPCIONES_MODO = ("Maximizar", "Minimizar")
+META_OPTIMIZAR = "optimizar"
+# Las seis evidencias del manual (§8.3) para el genético, en su orden. La tercera es, como
+# dice el manual para optimización, la secuencia de soluciones: aquí, las mejores que fue dejando.
+EVIDENCIAS_GENETICO = (
+    "Representación gráfica",
+    "Tabla de iteraciones",
+    "Secuencia de mejores soluciones",
+    "Mejor solución",
+    "Resumen de ejecución",
+    "Condición de terminación",
+)
+CORRIDAS_POR_DEFECTO = 10
+MIN_CORRIDAS = 2  # con una sola corrida no hay con qué comparar
+MAX_CORRIDAS = 100
+# Tope de trabajo de un clic en Ejecutar: evaluaciones de la función en la corrida y en todas
+# las corridas de la comparación. Con ~10 µs por evaluación son unos pocos segundos.
+MAX_EVALUACIONES = 500_000
 # Lo que ``Reiniciar`` no borra: el archivo elegido y los archivos subidos.
 CLAVES_QUE_SOBREVIVEN_AL_REINICIO = frozenset({"archivo", "subidos", "archivos", "_ids_subidos"})
 # Las tablas de iteraciones muestran como mucho tantas filas (el algoritmo corre completo).
@@ -785,14 +829,15 @@ def _lista_en_markdown(encabezado: str, lineas: list[str]) -> str:
 
 
 def mostrar_experimento(
-    archivo: str, experimento: Experimento, ofrecidos: list[str]
+    archivo: str, experimento: Experimento, ofrecidos: list[str], con_boton: bool = True
 ) -> list[str] | None:
     """El experimento que propone el sistema experto, antes de ejecutar nada.
 
     Pregunta, hipótesis, algoritmo principal y con quién se contrasta, métricas, condiciones
     comunes, otros compatibles, lo descartado (con lo que faltaría en el archivo) y las reglas
     que lo sustentan. Devuelve los algoritmos que pide marcar el botón (los del experimento
-    que se pueden ejecutar) si se pulsó, y ``None`` si no.
+    que se pueden ejecutar) si se pulsó, y ``None`` si no. Sin ``con_boton`` (cuando solo hay
+    un algoritmo que marcar) no se ofrece el botón.
     """
     seguro = markdown_seguro
     with st.container(border=True):
@@ -842,6 +887,8 @@ def mostrar_experimento(
         del_experimento = [
             nombre for nombre in (experimento.principal, *experimento.contrastes) if nombre in ofrecidos
         ]
+        if not con_boton:
+            return None
         marcar = st.button(
             "Marcar los algoritmos del experimento",
             key=f"marcar_experimento::{archivo}",
@@ -852,7 +899,11 @@ def mostrar_experimento(
 
 
 def panel_del_experimento(
-    archivo: str, inferencia: ResultadoInferencia | None, objetivo: Extremo, ofrecidos: list[str]
+    archivo: str,
+    inferencia: ResultadoInferencia | None,
+    objetivo: Extremo,
+    ofrecidos: list[str],
+    con_boton: bool = True,
 ) -> tuple[Experimento | None, list[str] | None]:
     """Propone y muestra el experimento. Devuelve ``(experimento, algoritmos_a_marcar)``.
 
@@ -870,7 +921,7 @@ def panel_del_experimento(
                 "los algoritmos a mano."
             )
             return None, None
-        return experimento, mostrar_experimento(archivo, experimento, ofrecidos)
+        return experimento, mostrar_experimento(archivo, experimento, ofrecidos, con_boton)
     return None, None
 
 
@@ -1227,6 +1278,339 @@ def mostrar_ultima_ejecucion(
 
 
 # ---------------------------------------------------------------------------
+# Optimización: el algoritmo genético
+# ---------------------------------------------------------------------------
+
+def texto_de_hechos_de_optimizacion(problema: ProblemaOptimizacion | ProblemaPaisaje) -> str:
+    """``función de 2 variables y 1 restricción; el archivo pide maximizar``: lo que se detectó."""
+    meta = "maximizar" if problema.objetivo == "max" else "minimizar"
+    if isinstance(problema, ProblemaPaisaje):
+        forma = f"paisaje discreto de {_plural(problema.n, 'estado', 'estados')}"
+    else:
+        forma = f"función de {_plural(len(problema.variables), 'variable', 'variables')}"
+        if problema.restricciones:
+            forma += f" y {_plural(len(problema.restricciones), 'restricción', 'restricciones')}"
+    return f"{forma}; el archivo pide {meta}"
+
+
+def elegir_modo(
+    archivo: str, problema: ProblemaOptimizacion | ProblemaPaisaje
+) -> ProblemaOptimizacion | ProblemaPaisaje:
+    """Pregunta ¿Maximizar o minimizar? (arranca con lo que dice el archivo) y aplica la respuesta."""
+    modo = st.radio(
+        "¿Maximizar o minimizar?",
+        OPCIONES_MODO,
+        index=0 if problema.objetivo == "max" else 1,
+        horizontal=True,
+        key=f"modo::{archivo}",
+        help="Maximizar busca el mayor valor de la función; minimizar, el menor.",
+    )
+    return dataclasses.replace(problema, objetivo="max" if modo == OPCIONES_MODO[0] else "min")
+
+
+def consultar_experto_de_optimizacion(
+    archivo: str, problema: ProblemaOptimizacion | ProblemaPaisaje
+) -> tuple[ResultadoInferencia | None, ProblemaOptimizacion | ProblemaPaisaje]:
+    """Información detectada, la pregunta de maximizar o minimizar y la recomendación.
+
+    En optimización el sistema experto solo conoce un algoritmo (el genético) y no hay rutas:
+    la prioridad (rapidez o garantía) no cambia nada y no se pregunta. Si el análisis o el
+    motor fallan se avisa y la pantalla sigue, porque el genético se puede ejecutar igual.
+    Devuelve ``(inferencia, problema con el modo elegido)``.
+    """
+    hechos = None
+    with aislar_fallos("analizar el archivo para el sistema experto"):
+        hechos = analizar(problema, None)
+    st.subheader("Información detectada")
+    st.markdown(texto_de_hechos_de_optimizacion(problema))
+    st.subheader("Preguntas")
+    problema = elegir_modo(archivo, problema)
+    inferencia = None
+    if hechos is not None:
+        with aislar_fallos("consultar el sistema experto"):
+            inferencia = inferir(hechos, META_OPTIMIZAR, PRIORIDAD_POR_DEFECTO)
+    if inferencia is None:
+        st.caption("Se ejecuta el algoritmo genético, el que resuelve este tipo de archivo.")
+    else:
+        mostrar_recomendacion(inferencia)
+    return inferencia, problema
+
+
+def elegir_parametros(
+    archivo: str, problema: ProblemaOptimizacion | ProblemaPaisaje
+) -> ParametrosGA | None:
+    """Los seis parámetros del genético, con los valores del archivo (o los base) de partida.
+
+    No se acotan en el campo: cualquier valor se escribe y ``revisar_configuracion`` dice qué
+    está mal. Devuelve ``None`` si alguno quedó vacío.
+    """
+    base = problema.parametros
+    st.subheader("Parámetros del algoritmo genético")
+    primera, segunda = st.columns(3), st.columns(3)
+    with primera[0]:
+        poblacion = st.number_input(
+            "Población", value=int(base.poblacion), step=1, key=f"ga_poblacion::{archivo}",
+            help="Individuos en cada generación.",
+        )
+    with primera[1]:
+        generaciones = st.number_input(
+            "Generaciones", value=int(base.generaciones), step=1, key=f"ga_generaciones::{archivo}",
+            help="Cuántas generaciones se calculan después de la inicial.",
+        )
+    with primera[2]:
+        elitismo = st.number_input(
+            "Elitismo", value=int(base.elitismo), step=1, key=f"ga_elitismo::{archivo}",
+            help="Los mejores individuos que pasan sin cambios a la siguiente generación.",
+        )
+    with segunda[0]:
+        prob_cruce = st.number_input(
+            "Probabilidad de cruce", value=float(base.prob_cruce), step=0.05, format="%g",
+            key=f"ga_prob_cruce::{archivo}", help="Entre 0 y 1.",
+        )
+    with segunda[1]:
+        prob_mutacion = st.number_input(
+            "Probabilidad de mutación", value=float(base.prob_mutacion), step=0.05, format="%g",
+            key=f"ga_prob_mutacion::{archivo}", help="Entre 0 y 1: por cada gen.",
+        )
+    with segunda[2]:
+        semilla = st.number_input(
+            "Semilla", value=int(base.semilla), step=1, key=f"ga_semilla::{archivo}",
+            help="Con la misma semilla y los mismos parámetros, el resultado es el mismo.",
+        )
+    valores = (poblacion, generaciones, elitismo, prob_cruce, prob_mutacion, semilla)
+    if any(valor is None for valor in valores):
+        return None
+    return ParametrosGA(
+        poblacion=int(poblacion), generaciones=int(generaciones), elitismo=int(elitismo),
+        prob_cruce=float(prob_cruce), prob_mutacion=float(prob_mutacion), semilla=int(semilla),
+    )
+
+
+def elegir_corridas(archivo: str) -> int:
+    """Cuántas corridas se comparan (experimento E5): de ``MIN_CORRIDAS`` a ``MAX_CORRIDAS``."""
+    corridas = st.number_input(
+        "Corridas para comparar",
+        min_value=MIN_CORRIDAS,
+        max_value=MAX_CORRIDAS,
+        value=CORRIDAS_POR_DEFECTO,
+        step=1,
+        key=f"ga_corridas::{archivo}",
+        help="Cuántas veces se corre el algoritmo con semillas consecutivas (desde la de arriba) "
+        "para ver cuánto cambia el resultado. La primera corrida es la que se muestra completa.",
+    )
+    return int(corridas) if corridas is not None else CORRIDAS_POR_DEFECTO
+
+
+def revisar_configuracion(parametros: ParametrosGA | None, corridas: int) -> str | None:
+    """Por qué no se puede ejecutar todavía (parámetros inválidos o demasiado trabajo), o ``None``."""
+    if parametros is None:
+        return "Escribe un valor en cada parámetro del algoritmo genético."
+    error = validar_parametros(parametros)
+    if error is not None:
+        return error
+    total = (1 + corridas) * evaluaciones_esperadas(parametros)
+    if total > MAX_EVALUACIONES:
+        return (
+            f"Con estos valores el genético haría {total:,} evaluaciones de la función (la corrida "
+            f"y las {corridas} corridas de la comparación); el máximo es {MAX_EVALUACIONES:,}. "
+            "Baja la población, las generaciones o las corridas."
+        )
+    return None
+
+
+def ejecutar_optimizacion(
+    problema: ProblemaOptimizacion | ProblemaPaisaje, corridas: int
+) -> dict:
+    """La corrida con la semilla del ajuste y la comparación de ``corridas`` corridas.
+
+    Cada parte falla por separado y queda en ``None``: la otra se muestra igual.
+    """
+    corrida = comparativa = None
+    try:
+        corrida = ejecutar_genetico(problema)
+    except Exception:
+        LOG.exception("Falló el algoritmo genético")
+    try:
+        comparativa = comparar_corridas(problema, corridas)
+    except Exception:
+        LOG.exception("Falló la comparación de corridas del genético")
+    return {"corrida": corrida, "comparativa": comparativa}
+
+
+def _texto_de_valor(valor: float) -> str:
+    return "sin valor" if math.isnan(valor) else formatear_numero(valor)
+
+
+def mostrar_graficas_del_genetico(
+    problema: ProblemaOptimizacion | ProblemaPaisaje, res: ResultadoGenetico
+) -> None:
+    """Evidencia 1: la función con la población final y el mejor, y la convergencia."""
+    with aislar_fallos("dibujar la gráfica de la función"):
+        figura = dibujar_funcion(problema, res)
+        if figura is None:
+            st.caption(
+                "La gráfica de la función solo se dibuja con una o dos variables; "
+                "la de convergencia sí se muestra."
+            )
+        else:
+            st.pyplot(figura)
+    with aislar_fallos("dibujar la gráfica de convergencia"):
+        st.pyplot(dibujar_convergencia(res))
+
+
+def mostrar_tabla_recortada(tabla, unidad: str) -> None:
+    """Una tabla de a lo más ``MAX_FILAS_TABLA`` filas, con aviso si se recortó."""
+    st.dataframe(tabla.head(MAX_FILAS_TABLA), hide_index=True)
+    if len(tabla) > MAX_FILAS_TABLA:
+        st.info(
+            f"La tabla muestra solo las primeras {MAX_FILAS_TABLA} de {len(tabla)} {unidad}; "
+            "el algoritmo se ejecutó completo."
+        )
+
+
+def mostrar_mejor_solucion_del_genetico(res: ResultadoGenetico) -> None:
+    """Evidencia 4: el mejor individuo con su valor, o el aviso de que nada se pudo evaluar."""
+    if not math.isfinite(res.mejor_fitness):
+        st.warning("Ningún individuo se pudo evaluar: la función falla en todo el dominio.")
+        return
+    individuo = markdown_seguro(texto_de_individuo(res.mejor_individuo))
+    st.success(f"Mejor solución: {individuo} (valor {formatear_numero(res.mejor_fitness)})")
+    if not res.factible:
+        st.warning("La mejor solución encontrada no cumple todas las restricciones.")
+
+
+def mostrar_resumen_del_genetico(res: ResultadoGenetico) -> None:
+    """Evidencia 5: mejor valor, generaciones, evaluaciones, tiempo, semilla y convergencia."""
+    generaciones = res.generaciones[-1].generacion
+    st.markdown(
+        f"**Mejor valor:** {_texto_de_valor(res.mejor_fitness)} · "
+        f"**Generaciones:** {generaciones} · **Evaluaciones:** {res.evaluaciones}"
+    )
+    cifras = [f"**Tiempo:** {_texto_de_tiempo(res.tiempo_s)}", f"**Semilla:** {res.semilla}"]
+    if math.isfinite(res.mejor_fitness):
+        cifras.append(f"**Convergió en la generación:** {generacion_de_convergencia(res)}")
+    st.markdown(" · ".join(cifras))
+
+
+def mostrar_genetico(
+    problema: ProblemaOptimizacion | ProblemaPaisaje, res: ResultadoGenetico | None
+) -> None:
+    """Contenido de la pestaña del genético: las seis evidencias del manual, numeradas."""
+    if res is None:
+        st.error("No se pudo ejecutar el algoritmo genético con este archivo.")
+        return
+    bloques = (
+        ("dibujar las gráficas del algoritmo genético", lambda: mostrar_graficas_del_genetico(problema, res)),
+        (
+            "mostrar la tabla de iteraciones del algoritmo genético",
+            lambda: mostrar_tabla_recortada(tabla_genetico(res), "filas (la generación 0 y las siguientes)"),
+        ),
+        (
+            "mostrar la secuencia de mejores soluciones",
+            lambda: (
+                st.caption("Solo las generaciones en las que cambió el mejor individuo."),
+                mostrar_tabla_recortada(cambios_del_mejor(res), "filas"),
+            ),
+        ),
+        ("mostrar la mejor solución", lambda: mostrar_mejor_solucion_del_genetico(res)),
+        ("mostrar el resumen de ejecución del algoritmo genético", lambda: mostrar_resumen_del_genetico(res)),
+        (
+            "mostrar la condición de terminación del algoritmo genético",
+            lambda: st.markdown(markdown_seguro(condicion_de_terminacion_genetico(res))),
+        ),
+    )
+    for numero, (evidencia, (descripcion, mostrar)) in enumerate(
+        zip(EVIDENCIAS_GENETICO, bloques), start=1
+    ):
+        st.markdown(f"##### {numero}. {evidencia}")
+        with aislar_fallos(descripcion):
+            mostrar()
+
+
+def texto_del_resumen_de_corridas(resumen: dict[str, float]) -> str:
+    """``**Mejor valor:** 10 · **Peor valor:** ...``: el resumen de ``comparar_corridas``."""
+    return (
+        f"**Mejor valor:** {_texto_de_valor(resumen['mejor'])} · "
+        f"**Peor valor:** {_texto_de_valor(resumen['peor'])} · "
+        f"**Media:** {_texto_de_valor(resumen['media'])} · "
+        f"**Desviación estándar:** {_texto_de_valor(resumen['desviacion'])}"
+    )
+
+
+def mostrar_corridas(
+    problema: ProblemaOptimizacion | ProblemaPaisaje, comparativa: tuple | None
+) -> None:
+    """Pestaña de la comparación de corridas: tabla, gráfica, resumen y condiciones."""
+    if comparativa is None:
+        st.error("No se pudieron comparar las corridas del algoritmo genético.")
+        return
+    tabla, resumen = comparativa
+    with aislar_fallos("mostrar la tabla de las corridas"):
+        st.dataframe(tabla, hide_index=True)
+    with aislar_fallos("dibujar la gráfica de las corridas"):
+        st.pyplot(dibujar_corridas(tabla, resumen))
+    with aislar_fallos("resumir las corridas"):
+        st.markdown(texto_del_resumen_de_corridas(resumen))
+    with aislar_fallos("registrar las condiciones de la comparación"):
+        semillas = tuple(int(semilla) for semilla in tabla["Semilla"])
+        condiciones = registro_de_condiciones(problema, None, None, semillas=semillas)
+        st.markdown(texto_de_condiciones(condiciones))
+
+
+def mostrar_ultima_optimizacion(
+    archivo: str, firma: tuple, problema: ProblemaOptimizacion | ProblemaPaisaje, corridas: int
+) -> None:
+    """Muestra la última ejecución solo si es de este archivo y de esta selección."""
+    ultima = st.session_state.get("ultima_ejecucion")
+    if not ultima or ultima["archivo"] != archivo or ultima["firma"] != firma:
+        return
+    datos = ultima.get("optimizacion")
+    if datos is None:
+        return
+    st.subheader("Resultados")
+    genetico, comparativa = st.tabs([PESTANA_GENETICO, f"Comparativa ({corridas} corridas)"])
+    with genetico:
+        mostrar_genetico(problema, datos["corrida"])
+    with comparativa:
+        mostrar_corridas(problema, datos["comparativa"])
+
+
+def pantalla_de_optimizacion(
+    archivo: str, problema: ProblemaOptimizacion | ProblemaPaisaje
+) -> None:
+    """Preguntar, recomendar, ajustar los parámetros, ejecutar el genético y ver los resultados."""
+    inferencia, problema = consultar_experto_de_optimizacion(archivo, problema)
+    experimento, _ = panel_del_experimento(
+        archivo, inferencia, None, [PESTANA_GENETICO], con_boton=False
+    )
+    if experimento is not None:
+        st.caption("El experimento se ejecuta con las corridas que se eligen abajo.")
+    parametros = elegir_parametros(archivo, problema)
+    corridas = elegir_corridas(archivo)
+    error = revisar_configuracion(parametros, corridas)
+    if error is not None:
+        st.error(markdown_seguro(error))
+    else:
+        problema = dataclasses.replace(problema, parametros=parametros)
+
+    # Cambiar el modo, un parámetro o las corridas deja obsoletos los resultados.
+    firma = (
+        problema.objetivo,
+        dataclasses.astuple(parametros) if parametros is not None else None,
+        corridas,
+    )
+    bloqueado = error is not None
+    if st.button("Ejecutar", type="primary", disabled=bloqueado) and not bloqueado:
+        st.session_state["ultima_ejecucion"] = {
+            "archivo": archivo,
+            "firma": firma,
+            "optimizacion": ejecutar_optimizacion(problema, corridas),
+            "inferencia": inferencia,
+        }
+    mostrar_ultima_optimizacion(archivo, firma, problema, corridas)
+
+
+# ---------------------------------------------------------------------------
 # Pantalla
 # ---------------------------------------------------------------------------
 
@@ -1267,7 +1651,7 @@ def pantalla_de_busqueda(archivo: str, problema: ProblemaDeBusqueda) -> None:
 
 def pantalla() -> None:
     """Pantalla completa: barra lateral, resumen del archivo, incidencias y búsqueda."""
-    st.title("Algoritmos de búsqueda")
+    st.title("Algoritmos de búsqueda y optimización")
     archivo = barra_lateral()
     if archivo == NINGUNO:
         st.info("Elige un ejemplo o sube un archivo JSON en la barra lateral para empezar.")
@@ -1282,10 +1666,7 @@ def pantalla() -> None:
     if not carga.ok:
         return
     if isinstance(carga.problema, (ProblemaOptimizacion, ProblemaPaisaje)):
-        st.info(
-            "Las funciones de optimización se resolverán con el algoritmo genético, "
-            "que llega en una etapa posterior."
-        )
+        pantalla_de_optimizacion(archivo, carga.problema)
         return
     pantalla_de_busqueda(archivo, carga.problema)
 

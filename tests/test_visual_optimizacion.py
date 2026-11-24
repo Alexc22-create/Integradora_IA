@@ -12,9 +12,14 @@ from matplotlib.figure import Figure
 
 from integradora.datos.cargador import cargar_ejemplo
 from integradora.datos.modelos import ParametrosGA, ProblemaPaisaje
-from integradora.optimizacion.genetico import FilaGeneracion, ResultadoGenetico, ejecutar_genetico
+from integradora.optimizacion.genetico import (
+    FilaGeneracion,
+    ResultadoGenetico,
+    comparar_corridas,
+    ejecutar_genetico,
+)
 from integradora.visual import optimizacion as modulo
-from integradora.visual.optimizacion import dibujar_convergencia, dibujar_funcion
+from integradora.visual.optimizacion import dibujar_convergencia, dibujar_corridas, dibujar_funcion
 from tests.utiles import problema_optimizacion
 
 # Cualquier aviso de matplotlib o numpy es un fallo: la salida debe quedar limpia.
@@ -298,3 +303,45 @@ def test_figuras_se_cierran(ejemplo, corrida, parabola, paisaje):
         for alias in (getattr(nodo, "names", None) or [None])
     }
     assert not any(nombre and nombre.startswith("matplotlib.pyplot") for nombre in importados)
+
+
+# ---------------------------------------------------------------------------
+# Varias corridas
+# ---------------------------------------------------------------------------
+
+
+def test_corridas_una_barra_por_semilla_y_la_media(ejemplo):
+    tabla, resumen = comparar_corridas(ejemplo, 5)
+    fig = dibujar_corridas(tabla, resumen)
+    eje = fig.axes[0]
+    barras = [rect.get_height() for rect in eje.patches]
+    assert barras == list(tabla["Mejor fitness"])
+    assert [t.get_text() for t in eje.get_xticklabels()] == [str(s) for s in tabla["Semilla"]]
+    (media,) = [linea for linea in eje.get_lines() if linea.get_label().startswith("Media")]
+    assert list(media.get_ydata()) == [resumen["media"]] * 2
+    assert eje.get_xlabel() == "Semilla"
+    assert eje.get_legend() is not None
+    _renderizar(fig)
+
+
+def test_corridas_sin_valores_avisa_y_no_falla():
+    problema = problema_optimizacion("log(x)", {"x": (-5, -1)}, poblacion=6, generaciones=3)
+    tabla, resumen = comparar_corridas(problema, 3)
+    fig = dibujar_corridas(tabla, resumen)
+    assert any("se pudo evaluar" in texto for texto in _textos(fig))
+    _renderizar(fig)
+
+
+def test_corridas_con_algunas_sin_valor_no_dibuja_su_barra():
+    problema = problema_optimizacion("sqrt(x)", {"x": (-1, 0.0001)}, poblacion=2, generaciones=1, elitismo=0)
+    tabla, resumen = comparar_corridas(problema, 4)
+    fig = dibujar_corridas(tabla, resumen)
+    _renderizar(fig)
+    assert len(fig.axes[0].patches) == int(tabla["Mejor fitness"].notna().sum())
+
+
+def test_corridas_muchas_no_ponen_una_etiqueta_por_barra():
+    tabla, resumen = comparar_corridas(problema_optimizacion("-x**2", {"x": (-5, 5)}, poblacion=4, generaciones=2), 100)
+    fig = dibujar_corridas(tabla, resumen)
+    assert len(fig.axes[0].get_xticklabels()) <= 25
+    _renderizar(fig)

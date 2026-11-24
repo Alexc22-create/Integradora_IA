@@ -192,6 +192,28 @@ def _fila(
     return FilaGeneracion(generacion, mejor.valor, medio, modelo.como_dict(mejor), evaluaciones, len(poblacion))
 
 
+def validar_parametros(parametros: ParametrosGA) -> str | None:
+    """El primer problema de ``parametros`` escrito como lo diría la corrida, o ``None``.
+
+    Es lo que ``ejecutar_genetico`` lanza como ``ValueError``, pero sin lanzarlo: la pantalla
+    lo revisa antes de ejecutar para bloquear el botón con el mismo texto.
+    """
+    try:
+        _validar_parametros(parametros)
+    except ValueError as error:
+        return str(error)
+    return None
+
+
+def evaluaciones_esperadas(parametros: ParametrosGA) -> int:
+    """Cuántas veces evalúa la función una corrida con ``parametros`` (sin correrla).
+
+    Son ``poblacion + generaciones × (poblacion - elitismo)``: los elitistas conservan su
+    fitness y no se vuelven a evaluar. Sirve para limitar el trabajo antes de empezar.
+    """
+    return parametros.poblacion + parametros.generaciones * (parametros.poblacion - parametros.elitismo)
+
+
 def _validar_parametros(parametros: ParametrosGA) -> None:
     if parametros.poblacion < 2:
         raise ValueError(f"La población debe tener al menos 2 individuos (vale {parametros.poblacion}).")
@@ -308,6 +330,65 @@ def comparar_corridas(
     return tabla, _resumen([r.mejor_fitness for r in resultados], problema.objetivo)
 
 
+def texto_de_individuo(individuo: dict[str, float]) -> str:
+    """Un individuo escrito como ``x = 8, y = 3`` (el formato de las tablas)."""
+    return ", ".join(f"{nombre} = {formatear_numero(valor)}" for nombre, valor in individuo.items())
+
+
+def _mismo_valor(a: float, b: float) -> bool:
+    """Igual, o los dos sin valor (``nan``): dos ``nan`` seguidos no son un cambio."""
+    return a == b or (math.isnan(a) and math.isnan(b))
+
+
+def cambios_del_mejor(resultado: ResultadoGenetico) -> pd.DataFrame:
+    """Las generaciones en que cambió el mejor individuo: la secuencia de soluciones que
+    el genético fue dejando como mejores (manual §8.3, evidencia 3).
+
+    Siempre trae la generación 0; después, solo las generaciones cuyo mejor fitness difiere
+    del de la anterior. Columnas: ``Generación``, ``Mejor fitness`` y ``Mejor individuo``
+    (el mismo texto que la tabla por generación).
+    """
+    filas = []
+    anterior = None
+    for fila in resultado.generaciones:
+        if anterior is None or not _mismo_valor(fila.mejor_fitness, anterior):
+            filas.append(fila)
+        anterior = fila.mejor_fitness
+    return pd.DataFrame(
+        {
+            "Generación": [fila.generacion for fila in filas],
+            "Mejor fitness": [fila.mejor_fitness for fila in filas],
+            "Mejor individuo": [texto_de_individuo(fila.mejor_individuo) for fila in filas],
+        }
+    )
+
+
+def condicion_de_terminacion_genetico(resultado: ResultadoGenetico) -> str:
+    """Por qué terminó la corrida (manual §8.3, evidencia 6), en frases.
+
+    El genético siempre termina por el límite de generaciones; además dice desde qué
+    generación el mejor valor dejó de cambiar (convergencia) o que aún cambiaba al final,
+    y avisa si el mejor individuo no cumple las restricciones o si nada se pudo evaluar.
+    """
+    ultima = resultado.generaciones[-1].generacion
+    frases = [f"Límite de generaciones ({ultima} completadas)."]
+    if not math.isfinite(resultado.mejor_fitness):
+        frases.append("Ningún individuo se pudo evaluar: no hay solución.")
+        return " ".join(frases)
+    convergencia = generacion_de_convergencia(resultado)
+    if convergencia < ultima:
+        frases.append(
+            f"Convergencia: el mejor valor no cambió después de la generación {convergencia}."
+        )
+    else:
+        frases.append(
+            "El mejor valor aún cambiaba en la última generación: podría mejorar con más generaciones."
+        )
+    if not resultado.factible:
+        frases.append("El mejor individuo no cumple todas las restricciones.")
+    return " ".join(frases)
+
+
 def tabla_genetico(resultado: ResultadoGenetico) -> pd.DataFrame:
     """La tabla por generación del manual §8.2: una fila por generación (la 0 es la población
     inicial) con el mejor fitness, el fitness promedio, el tamaño de la población, las
@@ -324,9 +405,6 @@ def tabla_genetico(resultado: ResultadoGenetico) -> pd.DataFrame:
             "Fitness promedio": [fila.fitness_medio for fila in filas],
             "Tamaño de población": [fila.poblacion for fila in filas],
             "Evaluaciones acumuladas": [fila.evaluaciones for fila in filas],
-            "Mejor individuo": [
-                ", ".join(f"{nombre} = {formatear_numero(valor)}" for nombre, valor in fila.mejor_individuo.items())
-                for fila in filas
-            ],
+            "Mejor individuo": [texto_de_individuo(fila.mejor_individuo) for fila in filas],
         }
     )

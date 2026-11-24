@@ -12,10 +12,15 @@ from integradora.optimizacion.expresiones import ErrorExpresion
 from integradora.optimizacion.genetico import (
     FilaGeneracion,
     ResultadoGenetico,
+    cambios_del_mejor,
     comparar_corridas,
+    condicion_de_terminacion_genetico,
     ejecutar_genetico,
+    evaluaciones_esperadas,
     generacion_de_convergencia,
     tabla_genetico,
+    texto_de_individuo,
+    validar_parametros,
 )
 from tests.utiles import problema_optimizacion
 
@@ -515,3 +520,124 @@ def test_parametros_invalidos_tambien_en_el_paisaje():
     problema.parametros = ParametrosGA(poblacion=20, generaciones=0)
     with pytest.raises(ValueError, match="generación"):
         ejecutar_genetico(problema)
+
+
+# ---------------------------------------------------------------------------
+# Lo que la pantalla necesita saber antes y después de correr
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "parametros, palabra",
+    [
+        (ParametrosGA(poblacion=1), "población"),
+        (ParametrosGA(generaciones=0), "generación"),
+        (ParametrosGA(poblacion=10, elitismo=10), "elitismo"),
+        (ParametrosGA(elitismo=-1), "elitismo"),
+        (ParametrosGA(prob_cruce=1.5), "prob_cruce"),
+        (ParametrosGA(prob_mutacion=-0.1), "prob_mutacion"),
+        (ParametrosGA(prob_mutacion=math.nan), "prob_mutacion"),
+    ],
+)
+def test_validar_parametros_dice_lo_mismo_que_el_genetico(parametros, palabra):
+    mensaje = validar_parametros(parametros)
+    assert mensaje is not None and palabra in mensaje
+    with pytest.raises(ValueError) as error:
+        ejecutar_genetico(problema_con(parametros))
+    assert str(error.value) == mensaje  # la pantalla bloquea con el mismo texto que daría la corrida
+
+
+def test_validar_parametros_acepta_los_validos():
+    assert validar_parametros(ParametrosGA()) is None
+    assert validar_parametros(ParametrosGA(poblacion=2, elitismo=0, generaciones=1)) is None
+    assert validar_parametros(ParametrosGA(prob_cruce=0, prob_mutacion=1)) is None
+
+
+def problema_con(parametros: ParametrosGA) -> ProblemaOptimizacion:
+    return problema_optimizacion(
+        "x**2", {"x": (-5, 5)}, objetivo="min",
+        poblacion=parametros.poblacion, generaciones=parametros.generaciones,
+        prob_cruce=parametros.prob_cruce, prob_mutacion=parametros.prob_mutacion,
+        elitismo=parametros.elitismo, semilla=parametros.semilla,
+    )
+
+
+@pytest.mark.parametrize(
+    "parametros",
+    [
+        ParametrosGA(),
+        ParametrosGA(poblacion=10, generaciones=3, elitismo=0),
+        ParametrosGA(poblacion=7, generaciones=5, elitismo=6),
+    ],
+)
+def test_evaluaciones_esperadas_son_las_de_la_corrida(parametros):
+    assert evaluaciones_esperadas(parametros) == ejecutar_genetico(problema_con(parametros)).evaluaciones
+
+
+def test_texto_de_individuo_usa_el_formato_de_la_tabla(corrida):
+    assert texto_de_individuo({"x": 8.0, "y": 3.5}) == "x = 8, y = 3.5"
+    assert texto_de_individuo({}) == ""
+    assert tabla_genetico(corrida)["Mejor individuo"].iloc[-1] == texto_de_individuo(corrida.mejor_individuo)
+
+
+def test_cambios_del_mejor_empieza_en_la_generacion_cero_y_solo_registra_cambios(corrida):
+    tabla = cambios_del_mejor(corrida)
+    assert list(tabla.columns) == ["Generación", "Mejor fitness", "Mejor individuo"]
+    generaciones = list(tabla["Generación"])
+    assert generaciones[0] == 0
+    assert generaciones == sorted(set(generaciones))  # crecen, sin repetirse
+    assert len(tabla) < len(corrida.generaciones)  # no es la tabla completa
+    fitness = list(tabla["Mejor fitness"])
+    assert all(a != b for a, b in zip(fitness, fitness[1:]))  # cada fila cambia respecto de la anterior
+    # Con elitismo el mejor nunca empeora: la última fila es el mejor final.
+    assert fitness[-1] == corrida.mejor_fitness
+    completa = tabla_genetico(corrida).set_index("Generación")
+    for _, fila in tabla.iterrows():
+        assert fila["Mejor individuo"] == completa.loc[fila["Generación"], "Mejor individuo"]
+    pa.Table.from_pandas(tabla)  # se puede mostrar en Streamlit
+
+
+def test_cambios_del_mejor_con_una_funcion_constante_es_una_sola_fila():
+    constante = problema_optimizacion("5", {"x": (0, 1)}, poblacion=10, generaciones=4)
+    assert list(cambios_del_mejor(ejecutar_genetico(constante))["Generación"]) == [0]
+
+
+def test_cambios_del_mejor_sin_valor_no_se_confunde_con_un_cambio():
+    imposible = problema_optimizacion("1 / (x - x)", {"x": (-1, 1)}, poblacion=6, generaciones=3)
+    resultado = ejecutar_genetico(imposible)
+    assert math.isnan(resultado.mejor_fitness)
+    assert len(cambios_del_mejor(resultado)) == 1  # nan, nan, nan... no son cambios
+
+
+def test_condicion_de_terminacion_dice_el_limite_y_cuando_convergio(corrida):
+    texto = condicion_de_terminacion_genetico(corrida)
+    ultima = corrida.generaciones[-1].generacion
+    assert f"Límite de generaciones ({ultima} completadas)" in texto
+    convergencia = generacion_de_convergencia(corrida)
+    assert convergencia < ultima  # el ejemplo converge mucho antes de agotar las generaciones
+    assert f"Convergencia: el mejor valor no cambió después de la generación {convergencia}" in texto
+    assert "restricciones" not in texto  # el mejor es factible
+
+
+def test_condicion_de_terminacion_si_aun_cambiaba_al_final():
+    dificil = problema_optimizacion(
+        "sin(50 * x) + x", {"x": (0, 100)}, poblacion=4, generaciones=1, elitismo=0, semilla=3
+    )
+    resultado = ejecutar_genetico(dificil)
+    assert generacion_de_convergencia(resultado) == 1
+    assert "aún cambiaba en la última generación" in condicion_de_terminacion_genetico(resultado)
+
+
+def test_condicion_de_terminacion_avisa_si_no_cumple_las_restricciones():
+    imposible = problema_optimizacion(
+        "x", {"x": (0, 1)}, restricciones=["x >= 5"], poblacion=10, generaciones=5
+    )
+    resultado = ejecutar_genetico(imposible)
+    assert resultado.factible is False
+    assert "no cumple todas las restricciones" in condicion_de_terminacion_genetico(resultado)
+
+
+def test_condicion_de_terminacion_si_nada_se_pudo_evaluar():
+    imposible = problema_optimizacion("1 / (x - x)", {"x": (-1, 1)}, poblacion=6, generaciones=3)
+    texto = condicion_de_terminacion_genetico(ejecutar_genetico(imposible))
+    assert "Ningún individuo se pudo evaluar" in texto
+    assert "Convergencia" not in texto  # sin valores no hay nada que haya convergido
