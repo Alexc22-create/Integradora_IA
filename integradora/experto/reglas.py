@@ -141,15 +141,15 @@ REGLAS: list[Regla] = [
     Regla(
         "R01",
         "concluir",
-        "el tipo de problema es optimización",
-        lambda h: h.get("tipo") == "optimizacion",
+        "el tipo de problema es optimización o paisaje discreto",
+        lambda h: h.get("tipo") in ("optimizacion", "paisaje"),
         Efecto(
             hechos={"experimento": "B"},
             compatibles=("Genético",),
             recomendados=("Genético",),
         ),
-        "Una función objetivo no es un grafo: se optimiza con el algoritmo genético "
-        "(Experimento B).",
+        "Una función objetivo (o un paisaje de valores) no es un grafo: se optimiza con el "
+        "algoritmo genético (Experimento B).",
     ),
     Regla(
         "R02",
@@ -172,8 +172,9 @@ REGLAS: list[Regla] = [
                 "heuristica_admisible": True,
             }
         ),
-        "En un laberinto cada movimiento cuesta 1, y la distancia Manhattan nunca "
-        "sobreestima el camino real hacia cualquier objetivo.",
+        "En un laberinto, el menor costo de un movimiento multiplicado por la distancia en "
+        "movimientos (Manhattan con 4, Chebyshev con 8) nunca sobreestima el camino real "
+        "hacia cualquier objetivo.",
     ),
     Regla(
         "R04",
@@ -181,7 +182,7 @@ REGLAS: list[Regla] = [
         "el problema no tiene costos (no es ponderado)",
         lambda h: h.get("ponderado") is False,
         Efecto(hechos={"costo_uniforme": True}),
-        "Sin costos, cada paso cuesta lo mismo: 1.",
+        "Sin costos, cada paso cuesta lo mismo.",
     ),
     Regla(
         "R05",
@@ -307,5 +308,15 @@ REGLAS: list[Regla] = [
         Efecto(advertir=("BFS", "DFS")),
         "BFS y DFS no garantizan el menor costo porque no tienen en cuenta los costos de "
         "las aristas.",
+    ),
+    Regla(
+        "R16",
+        "concluir",
+        "la meta es evaluar la heurística y hay una h(n) para el objetivo elegido, con costos "
+        "no negativos",
+        lambda h: h.get("meta") == "evaluar_heuristica" and _heuristica_aplicable(h),
+        Efecto(recomendados=("Greedy", "A*")),
+        "Para medir qué tan buena es la h(n) hay que ejecutar los dos algoritmos que la usan: "
+        "Greedy (solo h) y A* (g + h), y comparar sus rutas y expansiones.",
     ),
 ]

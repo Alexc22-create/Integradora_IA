@@ -4,9 +4,10 @@
 sea cual sea el tipo de problema, para que las reglas y la traza no tengan que preguntar
 si un hecho existe:
 
-- ``tipo``: ``"arbol"``, ``"grafo"``, ``"laberinto"`` u ``"optimizacion"``;
+- ``tipo``: ``"arbol"``, ``"grafo"``, ``"laberinto"``, ``"optimizacion"`` o ``"paisaje"``;
 - ``dirigido``, ``ponderado``, ``costos_no_negativos``: del grafo o árbol; en un laberinto
-  no es dirigido, no es ponderado (cada movimiento cuesta 1) y no tiene costos negativos;
+  no es dirigido, no tiene costos negativos y solo es ponderado si la diagonal cuesta distinto
+  del movimiento recto (escalar todos los movimientos por igual no lo es);
 - ``heuristica_disponible``: el JSON trae h(n). Un laberinto vale ``False``: su distancia
   Manhattan no viene en el archivo, la deriva la regla R03;
 - ``heuristica_corresponde_al_objetivo``: la h está declarada para el objetivo pedido;
@@ -16,7 +17,7 @@ si un hecho existe:
 
 Un hecho que no aplica o que no se puede saber vale ``None``, nunca se omite: sin heurística
 o sin objetivo no se sabe si corresponde; si no corresponde, o si hay costos negativos,
-no se verifica la admisibilidad; una optimización solo tiene ``tipo``. Los valores son
+no se verifica la admisibilidad; una optimización o un paisaje solo tienen ``tipo``. Los valores son
 ``bool``, ``int``, ``str`` o ``None`` (sirven tal cual en una traza y en un JSON).
 """
 from typing import Any
@@ -28,17 +29,20 @@ from integradora.datos.modelos import (
     ProblemaGrafo,
     ProblemaLaberinto,
     ProblemaOptimizacion,
+    ProblemaPaisaje,
 )
 
 Hechos = dict[str, Any]
 
 # Qué puede querer el usuario según el tipo de problema (diseño §8.1, la pregunta de la meta).
 # Cada tipo tiene su propia lista, para que modificar una no afecte a las demás.
+# ``evaluar_heuristica`` es la meta de quien quiere medir qué tan buena es la h(n): Greedy y A*.
 OPCIONES_META: dict[str, list[str]] = {
-    "grafo": ["ruta_cualquiera", "menos_pasos", "menor_costo"],
-    "arbol": ["ruta_cualquiera", "menos_pasos", "menor_costo"],
-    "laberinto": ["ruta_cualquiera", "menos_pasos", "menor_costo"],
+    "grafo": ["ruta_cualquiera", "menos_pasos", "menor_costo", "evaluar_heuristica"],
+    "arbol": ["ruta_cualquiera", "menos_pasos", "menor_costo", "evaluar_heuristica"],
+    "laberinto": ["ruta_cualquiera", "menos_pasos", "menor_costo", "evaluar_heuristica"],
     "optimizacion": ["optimizar"],
+    "paisaje": ["optimizar"],
 }
 
 
@@ -64,9 +68,11 @@ def analizar(problema: Problema, objetivo: Estado | None = None) -> Hechos:
         )
     if isinstance(problema, ProblemaOptimizacion):
         return _hechos("optimizacion")
+    if isinstance(problema, ProblemaPaisaje):
+        return _hechos("paisaje")
     raise TypeError(
         f"No se pueden analizar los hechos de {type(problema).__name__}: "
-        "se esperaba un grafo, un laberinto o un problema de optimización."
+        "se esperaba un grafo, un laberinto, un problema de optimización o un paisaje."
     )
 
 

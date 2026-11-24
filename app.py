@@ -89,6 +89,7 @@ ETIQUETAS_META = {
     "ruta_cualquiera": "Cualquier ruta",
     "menos_pasos": "La ruta con menos pasos",
     "menor_costo": "La ruta de menor costo",
+    "evaluar_heuristica": "Evaluar la heurística",
 }
 ETIQUETAS_PRIORIDAD = {"velocidad": "Rapidez", "garantia": "Garantía de ruta óptima"}
 # Lo que la regla marca cuando recomienda un algoritmo que otra regla excluyó.

@@ -6,11 +6,13 @@ El equipo lo usa para el informe técnico. Desde la terminal:
     python -m integradora.experto.exportar base.md    # lo guarda en base.md (UTF-8)
 
 La condición y la razón de cada regla son sus textos; la conclusión la genera
-``reglas.describir_efecto``, la misma función que escribe la traza del motor.
+``reglas.describir_efecto``, la misma función que escribe la traza del motor. Después de las
+reglas va el catálogo de experimentos que propone ``experimentos.proponer_experimento``.
 """
 import sys
 from pathlib import Path
 
+from integradora.experto.experimentos import CATALOGO_EXPERIMENTOS, Experimento
 from integradora.experto.reglas import REGLAS, describir_efecto
 
 _USO = "Uso: python -m integradora.experto.exportar [ruta.md]"
@@ -30,8 +32,39 @@ def _celda(texto: str) -> str:
     return " ".join(texto.split()).replace("|", "\\|")
 
 
+def _seccion_de_experimento(experimento: Experimento) -> list[str]:
+    """Las líneas Markdown de un experimento del catálogo."""
+    contra = ", ".join(experimento.contrastes) or "ninguno (se repite el mismo algoritmo)"
+    return [
+        f"### **{experimento.id}** — {experimento.titulo}",
+        "",
+        f"- **Pregunta**: {experimento.pregunta}",
+        f"- **Hipótesis**: {experimento.hipotesis}",
+        f"- **Algoritmo principal**: {experimento.principal}; **se contrasta con**: {contra}",
+        f"- **Métricas**: {'; '.join(experimento.metricas)}",
+        f"- **Condiciones**: {'; '.join(experimento.condiciones)}",
+        "",
+    ]
+
+
+def _seccion_de_experimentos() -> list[str]:
+    return [
+        "## Experimentos",
+        "",
+        "Además de recomendar, el sistema propone qué comparar antes de ejecutar: una "
+        "pregunta, una hipótesis escrita de antemano con lo que se sabe del problema, el "
+        "algoritmo principal y contra quién se contrasta (siempre algoritmos compatibles). "
+        "Si un algoritmo queda fuera, explica por qué y qué datos habría que añadir al "
+        "archivo para poder compararlo. La hipótesis de cada experimento se ajusta al "
+        "problema cargado; aquí va la general.",
+        "",
+        *(linea for e in CATALOGO_EXPERIMENTOS for linea in _seccion_de_experimento(e)),
+    ]
+
+
 def exportar_base_conocimientos() -> str:
-    """El documento Markdown con una tabla de todas las reglas, en el orden de ``REGLAS``."""
+    """El documento Markdown con una tabla de todas las reglas, en el orden de ``REGLAS``,
+    seguida del catálogo de experimentos."""
     filas = [
         "| "
         + " | ".join(
@@ -64,6 +97,7 @@ def exportar_base_conocimientos() -> str:
         "|---|---|---|---|---|",
         *filas,
         "",
+        *_seccion_de_experimentos(),
     ]
     return "\n".join(lineas)
 

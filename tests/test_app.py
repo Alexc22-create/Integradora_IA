@@ -1694,7 +1694,10 @@ def test_las_preguntas_tienen_etiquetas_en_espanol_y_valores_del_motor():
     at = abrir(archivo)
     meta, prioridad = at.radio(key=f"meta::{archivo}"), at.radio(key=f"prioridad::{archivo}")
     # ``options`` son las etiquetas que se ven; ``value`` y ``set_value``, los códigos del motor.
-    assert meta.options == ["Cualquier ruta", "La ruta con menos pasos", "La ruta de menor costo"]
+    assert meta.options == [
+        "Cualquier ruta", "La ruta con menos pasos", "La ruta de menor costo",
+        "Evaluar la heurística",
+    ]
     assert prioridad.options == ["Rapidez", "Garantía de ruta óptima"]
     assert (meta.value, prioridad.value) == ("menor_costo", "garantia")  # los valores por defecto
     assert meta.index == 2 and prioridad.index == 1
@@ -1709,6 +1712,11 @@ def test_las_preguntas_tienen_etiquetas_en_espanol_y_valores_del_motor():
     assert not at.exception
     assert at.radio(key=f"meta::{archivo}").value == "menos_pasos"
     assert at.radio(key=f"prioridad::{archivo}").value == "velocidad"
+
+    # La meta de evaluar la heurística también se puede elegir, aunque el archivo no tenga h(n).
+    responder(at, archivo, meta="evaluar_heuristica", prioridad="garantia")
+    assert not at.exception
+    assert at.radio(key=f"meta::{archivo}").value == "evaluar_heuristica"
 
 
 def test_cada_archivo_tiene_sus_propias_respuestas():

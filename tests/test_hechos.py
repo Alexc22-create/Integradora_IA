@@ -19,9 +19,7 @@ CLAVES = [
     "heuristica_admisible",
     "n_nodos",
 ]
-# El paisaje discreto (manual §4.5) todavía no tiene hechos ni reglas: llegan en la Tarea 26,
-# que debe quitar este filtro.
-EJEMPLOS = [e for e in listar_ejemplos() if e != "optimizacion_paisaje.json"]
+EJEMPLOS = listar_ejemplos()
 
 
 def test_hechos_grafo_lista():
@@ -165,11 +163,13 @@ def test_cada_llamada_da_un_diccionario_nuevo_y_no_toca_el_problema():
 
 
 def test_opciones_de_meta():
+    busqueda = ["ruta_cualquiera", "menos_pasos", "menor_costo", "evaluar_heuristica"]
     assert OPCIONES_META == {
-        "grafo": ["ruta_cualquiera", "menos_pasos", "menor_costo"],
-        "arbol": ["ruta_cualquiera", "menos_pasos", "menor_costo"],
-        "laberinto": ["ruta_cualquiera", "menos_pasos", "menor_costo"],
+        "grafo": busqueda,
+        "arbol": busqueda,
+        "laberinto": busqueda,
         "optimizacion": ["optimizar"],
+        "paisaje": ["optimizar"],
     }
     # Cada tipo tiene su propia lista: cambiar una no cambiaría las demás.
     assert len({id(opciones) for opciones in OPCIONES_META.values()}) == len(OPCIONES_META)
@@ -195,3 +195,17 @@ def test_hechos_laberinto_con_costo_distinto_en_la_diagonal_es_ponderado():
     problema.costo_diagonal = None
     problema.costo_movimiento = 2.0
     assert analizar(problema, (0, 0))["ponderado"] is False
+
+
+def test_hechos_paisaje():
+    # Como una optimización, un paisaje solo tiene tipo: no hay grafo, costos ni heurística.
+    hechos = analizar(cargar_ejemplo("optimizacion_paisaje.json").problema)
+    assert hechos == {clave: None for clave in CLAVES} | {"tipo": "paisaje"}
+    assert OPCIONES_META["paisaje"] == ["optimizar"]
+
+
+@pytest.mark.parametrize("tipo", ["grafo", "arbol", "laberinto"])
+def test_los_problemas_de_busqueda_pueden_evaluar_una_heuristica(tipo):
+    assert "evaluar_heuristica" in OPCIONES_META[tipo]
+    assert "evaluar_heuristica" not in OPCIONES_META["optimizacion"]
+

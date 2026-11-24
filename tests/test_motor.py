@@ -23,9 +23,7 @@ from integradora.experto.reglas import (
 )
 from tests.utiles import con_limite, objetivos_validos, problema_grafo
 
-# El paisaje discreto (manual §4.5) todavía no tiene hechos ni reglas: llegan en la Tarea 26,
-# que debe quitar este filtro.
-EJEMPLOS = [e for e in listar_ejemplos() if e != "optimizacion_paisaje.json"]
+EJEMPLOS = listar_ejemplos()
 CINCO = ["BFS", "DFS", "UCS", "Greedy", "A*"]
 RAIZ = Path(__file__).resolve().parents[1]
 
@@ -234,6 +232,12 @@ CASOS_DE_REGLAS = [
     _caso("R15", "con costos, menor costo", CON_COSTOS, "menor_costo", True),
     _caso("R15", "sin costos, menor costo", SIN_COSTOS, "menor_costo", False),
     _caso("R15", "con costos, menos pasos", CON_COSTOS, "menos_pasos", False),
+    _caso("R16", "evaluar la heurística", CON_H, "evaluar_heuristica", True),
+    _caso("R16", "laberinto", LABERINTO, "evaluar_heuristica", True),
+    _caso("R16", "sin heurística", CON_COSTOS, "evaluar_heuristica", False),
+    _caso("R16", "de otro objetivo", CON_H | OTRO_OBJETIVO, "evaluar_heuristica", False),
+    _caso("R16", "costos negativos", CON_H | NEGATIVOS, "evaluar_heuristica", False),
+    _caso("R16", "otra meta", CON_H, "menor_costo", False),
 ]
 
 
@@ -253,7 +257,7 @@ def test_cada_regla_tiene_un_caso_que_la_dispara_y_otro_que_no():
 
 def test_reglas_ids_orden_y_fases():
     assert [regla.id for regla in REGLAS] == [
-        *(f"R{n:02d}" for n in range(1, 12)), "R11b", "R12", "R13", "R13b", "R14", "R15",
+        *(f"R{n:02d}" for n in range(1, 12)), "R11b", "R12", "R13", "R13b", "R14", "R15", "R16",
     ]
     assert [regla.id for regla in REGLAS if regla.fase == "derivar"] == ["R03", "R04"]
     for regla in REGLAS:
@@ -476,7 +480,9 @@ def _revisar(hechos, meta, prioridad):
     assert hechos == copia, "el motor modificó los hechos del llamante"
     assert resultado == inferir(hechos, meta, prioridad), "no es determinista"
 
-    permitidos = set(ALGORITMOS_B if hechos["tipo"] == "optimizacion" else ALGORITMOS_A)
+    permitidos = set(
+        ALGORITMOS_B if hechos["tipo"] in ("optimizacion", "paisaje") else ALGORITMOS_A
+    )
     assert _en_orden_canonico(resultado.compatibles)
     assert _en_orden_canonico(resultado.recomendados)
     assert _en_orden_canonico(list(resultado.excluidos))
@@ -499,8 +505,13 @@ def _revisar(hechos, meta, prioridad):
 
     assert resultado.hechos["meta"] == meta and resultado.hechos["prioridad"] == prioridad
     assert resultado.hechos is not hechos
-    # Con las reglas actuales solo una ruta cualquiera sin prisa se queda sin recomendación.
-    assert bool(resultado.recomendados) == (meta != "ruta_cualquiera" or prioridad == "velocidad")
+    # Solo una ruta cualquiera sin prisa se queda sin recomendación, y evaluar la heurística sin
+    # una h(n) que sirva (Greedy y A* no son compatibles).
+    if meta == "evaluar_heuristica":
+        esperado = {"Greedy", "A*"} <= set(resultado.compatibles)
+    else:
+        esperado = meta != "ruta_cualquiera" or prioridad == "velocidad"
+    assert bool(resultado.recomendados) == esperado
 
 
 @pytest.mark.parametrize("ejemplo", EJEMPLOS)
@@ -650,3 +661,50 @@ def test_como_modulo_imprime_el_documento_sin_avisos():
     )
     assert ejecucion.returncode == 0 and ejecucion.stderr == ""
     assert ejecucion.stdout.rstrip("\n") == exportar_base_conocimientos().rstrip("\n")
+
+
+# --- Paisaje discreto y la meta "evaluar la heurística" (manual §4.5 y §9) ------------------
+
+
+def test_un_paisaje_se_optimiza_con_el_genetico():
+    hechos = analizar(cargar_ejemplo("optimizacion_paisaje.json").problema)
+    resultado = inferir(hechos, "optimizar", "garantia")
+    assert resultado.hechos["tipo"] == "paisaje" and resultado.hechos["experimento"] == "B"
+    assert resultado.compatibles == resultado.recomendados == ["Genético"]
+    assert resultado.excluidos == {} and resultado.advertencias == {}
+    assert _ids(resultado) == ["R01"]
+
+
+def test_evaluar_la_heuristica_recomienda_greedy_y_a_estrella():
+    resultado = _inferir("grafo_extendido.json", "H", "evaluar_heuristica")
+    assert resultado.recomendados == ["Greedy", "A*"]
+    assert "R16" in _ids(resultado)
+    assert resultado.compatibles == CINCO
+
+
+def test_evaluar_la_heuristica_en_un_laberinto_usa_la_distancia_derivada():
+    resultado = _inferir("laberinto_clase.json", (9, 11), "evaluar_heuristica")
+    assert resultado.recomendados == ["Greedy", "A*"] and "R03" in _ids(resultado)
+
+
+def test_evaluar_la_heuristica_sin_h_no_recomienda_nada_y_explica_por_que():
+    resultado = _inferir("grafo_costos.json", "H", "evaluar_heuristica")
+    assert resultado.recomendados == []
+    assert set(resultado.excluidos) == {"Greedy", "A*"} and "R16" not in _ids(resultado)
+    assert "heurística" in resultado.excluidos["A*"]
+
+
+def test_evaluar_una_heuristica_que_sobreestima_advierte_sobre_a_estrella():
+    problema = cargar_ejemplo("grafo_extendido.json").problema
+    problema.heuristica.valores["A"] = 10.0  # la distancia real de A a H es 9
+    resultado = inferir(analizar(problema, "H"), "evaluar_heuristica", "garantia")
+    assert resultado.recomendados == ["Greedy", "A*"]
+    assert "R14" in _ids(resultado) and "A*" in resultado.advertencias
+
+
+def test_el_laberinto_de_8_movimientos_con_diagonal_distinta_tiene_costos():
+    hechos = analizar(cargar_ejemplo("laberinto_8_movimientos.json").problema, (4, 4))
+    resultado = inferir(hechos, "menor_costo", "garantia")
+    assert resultado.hechos["ponderado"] is True and "costo_uniforme" not in resultado.hechos
+    assert resultado.recomendados == ["UCS", "A*"] and "BFS" in resultado.advertencias
+
