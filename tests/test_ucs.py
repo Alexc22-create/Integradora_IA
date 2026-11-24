@@ -33,7 +33,7 @@ from tests.utiles import (
     espacio_laberinto,
 )
 
-EJEMPLOS = Path(__file__).resolve().parent.parent / "ejemplos"
+EJEMPLOS = Path(__file__).resolve().parent.parent / "ejemplos_json"
 
 COLUMNAS_UCS = [
     "Paso",

@@ -17,7 +17,7 @@ from tests.referencia_clase import bfs_clase
 from tests.utiles import espacio_de_ejemplo as _espacio
 from tests.utiles import espacio_grafo as _espacio_grafo
 
-EJEMPLOS = Path(__file__).resolve().parent.parent / "ejemplos"
+EJEMPLOS = Path(__file__).resolve().parent.parent / "ejemplos_json"
 
 COLUMNAS_BFS = [
     "Paso",

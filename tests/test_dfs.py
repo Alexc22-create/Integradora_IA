@@ -22,7 +22,7 @@ from integradora.datos.modelos import ProblemaGrafo
 from tests.referencia_clase import dfs_clase
 from tests.utiles import espacio_de_ejemplo, espacio_grafo
 
-EJEMPLOS = Path(__file__).resolve().parent.parent / "ejemplos"
+EJEMPLOS = Path(__file__).resolve().parent.parent / "ejemplos_json"
 
 COLUMNAS_DFS = [
     "Paso",

@@ -1116,18 +1116,51 @@ def mostrar_tabla(res: ResultadoBusqueda, espacio: EspacioBusqueda) -> None:
         )
 
 
+AYUDA_PASO_A_PASO = (
+    "Muestra la búsqueda después de cada iteración: el nodo actual en morado, la frontera "
+    "en amarillo y lo ya explorado en verde. Apagado, se ve el resultado completo con la ruta."
+)
+
+
+def elegir_paso(archivo: str, nombre: str, res: ResultadoBusqueda) -> int | None:
+    """Reproductor paso a paso bajo la gráfica: ``None`` (resultado completo) o la iteración elegida.
+
+    Solo se ofrece si la búsqueda tuvo al menos dos iteraciones (un slider necesita un rango).
+    """
+    if len(res.pasos) < 2:
+        return None
+    if not st.toggle(
+        "Ver paso a paso", key=f"ver_paso::{archivo}::{nombre}", help=AYUDA_PASO_A_PASO
+    ):
+        return None
+    return st.slider("Iteración", 0, len(res.pasos) - 1, 0, key=f"paso::{archivo}::{nombre}")
+
+
+@st.fragment
 def mostrar_grafica(
-    res: ResultadoBusqueda, problema: ProblemaDeBusqueda, inicio: Extremo, objetivo: Extremo
+    archivo: str,
+    nombre: str,
+    res: ResultadoBusqueda,
+    problema: ProblemaDeBusqueda,
+    inicio: Extremo,
+    objetivo: Extremo,
 ) -> None:
-    """Evidencia 1: dibujo del grafo o del laberinto con la ruta y el orden de expansión."""
-    if isinstance(problema, ProblemaGrafo):
-        figura = dibujar_grafo(problema, res, inicio, objetivo)
-    else:
-        figura = dibujar_laberinto(problema, res, inicio, objetivo)
-    st.pyplot(figura)
+    """Evidencia 1: dibujo del grafo o del laberinto con la ruta y el orden de expansión.
+
+    Es un fragmento: mover el slider vuelve a dibujar solo esta gráfica, no toda la pantalla.
+    Por eso aísla sus propios fallos (la ejecución del fragmento no pasa por quien lo llamó).
+    """
+    with aislar_fallos(f"dibujar la gráfica de {markdown_seguro(nombre)}"):
+        paso = elegir_paso(archivo, nombre, res)
+        if isinstance(problema, ProblemaGrafo):
+            figura = dibujar_grafo(problema, res, inicio, objetivo, paso=paso)
+        else:
+            figura = dibujar_laberinto(problema, res, inicio, objetivo, paso=paso)
+        st.pyplot(figura)
 
 
 def mostrar_algoritmo(
+    archivo: str,
     nombre: str,
     res: ResultadoBusqueda | None,
     problema: ProblemaDeBusqueda,
@@ -1144,7 +1177,10 @@ def mostrar_algoritmo(
         st.error(f"No se pudo ejecutar {seguro} con este archivo.")
         return
     bloques = (
-        (f"dibujar la gráfica de {seguro}", lambda: mostrar_grafica(res, problema, inicio, objetivo)),
+        (
+            f"dibujar la gráfica de {seguro}",
+            lambda: mostrar_grafica(archivo, nombre, res, problema, inicio, objetivo),
+        ),
         (f"mostrar la tabla de iteraciones de {seguro}", lambda: mostrar_tabla(res, espacio)),
         (f"mostrar el orden de búsqueda de {seguro}", lambda: mostrar_orden(res, espacio)),
         (f"mostrar la ruta de {seguro}", lambda: mostrar_ruta(res, espacio)),
@@ -1276,7 +1312,7 @@ def mostrar_ultima_ejecucion(
     pestanas = st.tabs([*resultados, PESTANA_COMPARATIVA] if con_comparativa else list(resultados))
     for pestana, (nombre, res) in zip(pestanas, resultados.items()):
         with pestana:
-            mostrar_algoritmo(nombre, res, problema, espacio, inicio, objetivo)
+            mostrar_algoritmo(archivo, nombre, res, problema, espacio, inicio, objetivo)
     if con_comparativa:
         with pestanas[-1]:
             mostrar_comparativa(

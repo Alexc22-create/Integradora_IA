@@ -25,6 +25,7 @@ CASOS_DEL_MANUAL = {
     "Grafo con heurística para un destino": "heuristica_manual.json",
     "Optimización de un paisaje discreto": "optimizacion_paisaje.json",
     "Optimización de una función": "optimizacion_funcion.json",
+    "Archivo defectuoso o objetivo inexistente": "objetivo_inexistente.json",
 }
 INVALIDOS = [
     "invalido_sintaxis.json",
@@ -140,12 +141,13 @@ def test_un_invalido_en_la_app_muestra_el_error_sin_traceback(archivo):
 
 
 def test_un_objetivo_que_no_es_nodo_se_avisa_en_la_app_y_no_se_ejecuta_a_ciegas():
-    texto = '{"dirigido": true, "grafo": {"A": ["B"], "B": []}, "inicio": "A", "objetivo": "Z"}'
-    at = nueva_app({"objetivo_malo.json": cargador.cargar_texto(texto)})
-    elegir_archivo(at, "objetivo_malo.json")
+    at = nueva_app()
+    elegir_archivo(at, "objetivo_inexistente.json")
     assert not at.exception
-    assert any("no existe en el grafo" in aviso.value for aviso in at.warning)
-    assert at.selectbox(key="objetivo::objetivo_malo.json").value is None  # hay que elegir uno
+    avisos = [aviso.value for aviso in at.warning]
+    assert any("objetivo" in a and "Z" in a and "no existe en el grafo" in a for a in avisos), avisos
+    assert at.selectbox(key="objetivo::objetivo_inexistente.json").value is None  # hay que elegir uno
+    assert len(at.dataframe) == 0 and len(at.tabs) == 0  # nada se ejecuta sin un objetivo válido
 
 
 def test_todo_archivo_de_ejemplos_json_aparece_en_el_leeme():

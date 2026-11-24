@@ -67,9 +67,11 @@ EJEMPLOS_DE_BUSQUEDA = [
 
 
 def extremos_validos(problema: ProblemaGrafo | ProblemaLaberinto) -> tuple[Estado, Estado]:
-    """Inicio y objetivo válidos: los del archivo o, si faltan, los primeros y últimos estados."""
+    """Inicio y objetivo válidos: los del archivo o, si faltan o no existen, el primer y último estado."""
     estados = crear_espacio(problema).estados()
-    return problema.inicio or estados[0], problema.objetivo or estados[-1]
+    inicio = problema.inicio if problema.inicio in estados else estados[0]
+    objetivo = problema.objetivo if problema.objetivo in estados else estados[-1]
+    return inicio, objetivo
 
 
 def resultado_busqueda(

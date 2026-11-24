@@ -369,8 +369,8 @@ def test_ejemplos_listados_y_cargables_desde_cualquier_directorio(
         "grafo_extendido.json", "arbol_dirigido.json", "laberinto_notas.json",
         "laberinto_clase.json", "optimizacion_funcion.json",
     }
-    for nombre in nombres:
-        assert cargar_ejemplo(nombre).ok, nombre
+    for nombre in nombres:  # los invalido_* fallan a propósito; el resto carga bien
+        assert cargar_ejemplo(nombre).ok is (not nombre.startswith("invalido_")), nombre
 
 
 @pytest.mark.parametrize("nombre", ["no_existe.json", "../README.md", "", "/etc/passwd"])

@@ -1,7 +1,7 @@
 # Archivos de ejemplo
 
-Cada archivo `.json` de esta carpeta se puede cargar en la app (barra lateral →
-«Ejemplos incluidos») o arrastrar al cargador. Los de la primera tabla cubren los
+Cada archivo `.json` de esta carpeta se puede elegir en la app (barra lateral →
+«Archivo a analizar») o subir con «Sube archivos JSON». Los de la primera tabla cubren los
 casos de prueba del manual (§10); los demás muestran otros formatos admitidos.
 
 ## Casos del manual (§10)
@@ -16,6 +16,7 @@ casos de prueba del manual (§10); los demás muestran otros formatos admitidos.
 | Grafo con heurística para un destino | `heuristica_manual.json` | Trae `heuristica` solo para el destino C: Greedy y A* se habilitan únicamente hacia C. |
 | Optimización de un paisaje discreto | `optimizacion_paisaje.json` | Un valor por estado del dominio 0..10; el algoritmo genético busca el mejor. |
 | Optimización de una función | `optimizacion_funcion.json` | Función de dos variables con una restricción y parámetros del genético. |
+| Archivo defectuoso o objetivo inexistente | `objetivo_inexistente.json` | El grafo es válido pero declara el objetivo `Z`, que no es un nodo: la app lo avisa y pide elegir uno de la lista; no ejecuta nada a ciegas. Los defectuosos están en la tabla de abajo. |
 
 ## JSON inválidos (la app debe explicar qué corregir, sin romperse)
 

@@ -1385,7 +1385,10 @@ def test_cada_ejemplo_se_ejecuta_sin_errores(ejemplo):
     assert len(at.error) == 0
     assert len(tablas_de_pasos(at)) == len(ofrecidos)
     assert [pestana.label for pestana in at.tabs] == [*ofrecidos, PESTANA_COMPARATIVA]
-    assert len(at.success) >= 1
+    # Con ruta, cada algoritmo la muestra en un aviso verde; sin ruta (el laberinto sin salida)
+    # no hay ninguno y el aviso es el de «No existe ruta».
+    hay_ruta = ALGORITMOS["BFS"].funcion(crear_espacio(problema), *extremos_validos(problema)).encontrada
+    assert (len(at.success) >= 1) == hay_ruta
 
 
 def _puede_correr(ejemplo: str, algoritmo: str) -> bool:
@@ -2979,3 +2982,132 @@ def test_una_conclusion_de_corridas_que_falla_no_oculta_lo_demas(monkeypatch):
     assert any("No se pudo redactar la conclusión" in e for e in errores_de(at))
     assert len(tabla_de_corridas(at)) == 10
     assert len(tabla_del_genetico(at)) == 121
+
+
+# ---------------------------------------------------------------------------
+# Paso a paso: un reproductor por algoritmo bajo la gráfica
+# ---------------------------------------------------------------------------
+
+
+def registrar_dibujos(monkeypatch, modulo, nombre: str) -> list:
+    """Anota el ``paso`` con que la app llama a ``modulo.nombre`` y deja que dibuje de verdad."""
+    original = getattr(modulo, nombre)
+    llamadas: list = []
+
+    def envoltura(*args, **kwargs):
+        llamadas.append(kwargs.get("paso"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(modulo, nombre, envoltura)
+    return llamadas
+
+
+def busqueda_ejecutada(archivo: str, inicio=None, objetivo=None, algoritmos=None) -> AppTest:
+    at = abrir(archivo, inicio, objetivo)
+    if algoritmos is None:
+        elegir_todos(at, archivo)
+    else:
+        elegir_solo(at, archivo, algoritmos)
+    return ejecutar(at)
+
+
+def pasos_pedidos(llamadas: list) -> list:
+    return [paso for paso in llamadas if paso is not None]
+
+
+def test_el_paso_a_paso_arranca_apagado_y_la_gráfica_es_la_completa(monkeypatch):
+    from integradora.visual import grafo as modulo_grafo
+
+    llamadas = registrar_dibujos(monkeypatch, modulo_grafo, "dibujar_grafo")
+    at = busqueda_ejecutada("grafo_lista.json", "A", "H")
+    assert not at.exception
+    assert [t.key for t in at.toggle] == [f"ver_paso::grafo_lista.json::{n}" for n in ("BFS", "DFS", "UCS")]
+    assert all(t.value is False for t in at.toggle)
+    assert len(at.slider) == 0
+    assert llamadas and pasos_pedidos(llamadas) == []
+    assert len(at.get("image")) == 4  # una gráfica por algoritmo y la de la comparación
+
+
+def test_slider_en_app(monkeypatch):
+    from integradora.visual import grafo as modulo_grafo
+
+    llamadas = registrar_dibujos(monkeypatch, modulo_grafo, "dibujar_grafo")
+    archivo = "grafo_lista.json"
+    at = busqueda_ejecutada(archivo, "A", "H")
+    pasos = len(at.session_state["ultima_ejecucion"]["resultados"]["BFS"].pasos)
+    assert pasos == 8
+
+    at.toggle(key=f"ver_paso::{archivo}::BFS").set_value(True).run()
+    assert not at.exception
+    assert [s.key for s in at.slider] == [f"paso::{archivo}::BFS"]  # solo el de BFS
+    slider = at.slider(key=f"paso::{archivo}::BFS")
+    assert (slider.min, slider.max, slider.value) == (0, pasos - 1, 0)
+    assert pasos_pedidos(llamadas)[-1:] == [0]
+
+    llamadas.clear()
+    slider.set_value(3).run()
+    assert not at.exception
+    assert pasos_pedidos(llamadas) == [3]  # solo la gráfica de BFS cambia; las otras siguen completas
+    assert len(at.get("image")) == 4
+
+    llamadas.clear()
+    at.toggle(key=f"ver_paso::{archivo}::BFS").set_value(False).run()
+    assert len(at.slider) == 0 and pasos_pedidos(llamadas) == []
+
+
+def test_slider_del_laberinto_en_app(monkeypatch):
+    from integradora.visual import laberinto as modulo_laberinto
+
+    llamadas = registrar_dibujos(monkeypatch, modulo_laberinto, "dibujar_laberinto")
+    archivo = "laberinto_con_salida.json"
+    at = busqueda_ejecutada(archivo, algoritmos=["BFS", "DFS"])
+    assert not at.exception and pasos_pedidos(llamadas) == []
+    pasos = len(at.session_state["ultima_ejecucion"]["resultados"]["DFS"].pasos)
+
+    at.toggle(key=f"ver_paso::{archivo}::DFS").set_value(True).run()
+    slider = at.slider(key=f"paso::{archivo}::DFS")
+    assert (slider.min, slider.max) == (0, pasos - 1)
+    llamadas.clear()
+    slider.set_value(pasos - 1).run()
+    assert not at.exception and pasos_pedidos(llamadas) == [pasos - 1]
+
+
+def test_cada_algoritmo_tiene_su_propio_paso(monkeypatch):
+    from integradora.visual import grafo as modulo_grafo
+
+    llamadas = registrar_dibujos(monkeypatch, modulo_grafo, "dibujar_grafo")
+    archivo = "grafo_lista.json"
+    at = busqueda_ejecutada(archivo, "A", "H")
+    at.toggle(key=f"ver_paso::{archivo}::BFS").set_value(True)
+    at.toggle(key=f"ver_paso::{archivo}::DFS").set_value(True).run()
+    at.slider(key=f"paso::{archivo}::BFS").set_value(4)
+    at.slider(key=f"paso::{archivo}::DFS").set_value(1)
+    llamadas.clear()
+    at.run()
+    assert sorted(pasos_pedidos(llamadas)) == [1, 4]
+
+
+def test_una_busqueda_de_una_sola_iteracion_no_ofrece_paso_a_paso():
+    at = busqueda_ejecutada("grafo_lista.json", "A", "A")
+    assert not at.exception
+    resultados = at.session_state["ultima_ejecucion"]["resultados"]
+    assert all(len(res.pasos) == 1 for res in resultados.values())
+    assert len(at.toggle) == 0 and len(at.slider) == 0
+
+
+def test_cambiar_de_busqueda_deja_el_paso_a_paso_apagado_y_sin_errores():
+    archivo = "grafo_lista.json"
+    at = busqueda_ejecutada(archivo, "A", "H", algoritmos=["BFS", "DFS"])
+    at.toggle(key=f"ver_paso::{archivo}::BFS").set_value(True).run()
+    at.slider(key=f"paso::{archivo}::BFS").set_value(7).run()
+    elegir_nodos(at, archivo, "A", "B")  # búsqueda de solo 2 iteraciones
+    ejecutar(at)
+    assert not at.exception
+    assert at.toggle(key=f"ver_paso::{archivo}::BFS").value is False
+    assert len(at.slider) == 0
+
+
+def test_la_optimizacion_no_tiene_paso_a_paso():
+    at = abrir(OPT)
+    ejecutar(at)
+    assert not at.exception and len(at.toggle) == 0 and len(at.slider) == 0

@@ -1,0 +1,114 @@
+"""La documentación de entrega: README, run.sh, guía de la demostración y carpeta de evidencias."""
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from integradora.datos.cargador import cargar_texto, listar_ejemplos
+from integradora.datos.modelos import (
+    ProblemaGrafo,
+    ProblemaLaberinto,
+    ProblemaOptimizacion,
+    ProblemaPaisaje,
+)
+
+RAIZ = Path(__file__).resolve().parents[1]
+README = RAIZ / "README.md"
+GUIA = RAIZ / "docs" / "guia-de-demostracion.md"
+
+
+def _bloques_json(texto: str) -> list[str]:
+    return re.findall(r"```json\n(.*?)```", texto, flags=re.DOTALL)
+
+
+def test_run_sh_existe_es_ejecutable_y_tiene_sintaxis_valida():
+    script = RAIZ / "run.sh"
+    assert script.is_file() and os.access(script, os.X_OK)
+    assert subprocess.run(["bash", "-n", str(script)], capture_output=True).returncode == 0
+    contenido = script.read_text(encoding="utf-8")
+    assert contenido.startswith("#!/usr/bin/env bash")
+    assert "set -e" in contenido
+    for fragmento in ("python3 -m venv", "streamlit run app.py"):
+        assert fragmento in contenido, fragmento
+    assert re.search(r"pip install .*-r requirements\.txt", contenido)
+
+
+def test_run_sh_se_puede_llamar_desde_otra_carpeta():
+    contenido = (RAIZ / "run.sh").read_text(encoding="utf-8")
+    assert 'cd "$(dirname "$0")"' in contenido
+
+
+def test_la_carpeta_evidencias_existe_para_el_zip():
+    assert (RAIZ / "evidencias" / ".gitkeep").is_file()
+
+
+def test_el_readme_dice_como_instalar_y_ejecutar_en_los_tres_entornos():
+    texto = README.read_text(encoding="utf-8")
+    for fragmento in (
+        "Linux Mint",
+        "Google Colab",
+        "VS Code",
+        "pip install -r requirements.txt",
+        "streamlit run app.py",
+        "./run.sh",
+        "python -m pytest",
+    ):
+        assert fragmento in texto, fragmento
+
+
+def test_el_readme_explica_el_zip_la_arquitectura_y_las_reglas_exportadas():
+    texto = README.read_text(encoding="utf-8")
+    for fragmento in (
+        "Proyecto_EquipoXX/",
+        "ejemplos_json/",
+        "evidencias/",
+        "python -m integradora.experto.exportar",
+        "R01",
+    ):
+        assert fragmento in texto, fragmento
+    paquetes = [p.name for p in (RAIZ / "integradora").iterdir() if p.is_dir() and p.name != "__pycache__"]
+    assert paquetes
+    for paquete in paquetes:
+        assert f"integradora/{paquete}" in texto, paquete
+
+
+def test_el_readme_trae_un_ejemplo_valido_de_cada_formato():
+    bloques = _bloques_json(README.read_text(encoding="utf-8"))
+    tipos = set()
+    for bloque in bloques:
+        carga = cargar_texto(bloque)
+        assert carga.ok, (bloque, [i.mensaje for i in carga.incidencias])
+        tipos.add(type(carga.problema))
+    assert tipos == {ProblemaGrafo, ProblemaLaberinto, ProblemaOptimizacion, ProblemaPaisaje}
+    assert len(bloques) >= 5  # lista, costos, extendido con heurística, laberinto, función, paisaje
+
+
+def test_el_readme_documenta_las_convenciones_que_sorprenden():
+    texto = README.read_text(encoding="utf-8").lower()
+    assert "diagonal" in texto and "esquina" in texto  # 8 movimientos cruzan esquinas de paredes
+    assert "desempate" in texto and "a*" in texto  # f, luego h, luego el nombre
+
+
+def test_el_readme_dice_que_la_optimizacion_es_solo_el_genetico():
+    texto = README.read_text(encoding="utf-8")
+    assert "algoritmo genético" in texto and "Hill Climbing" in texto  # y que HC no está
+
+
+def test_la_guia_nombra_solo_ejemplos_que_existen_y_cubre_los_del_manual():
+    texto = GUIA.read_text(encoding="utf-8")
+    nombrados = set(re.findall(r"`([A-Za-z0-9_]+\.json)`", texto))
+    assert nombrados <= set(listar_ejemplos()) | {p.name for p in (RAIZ / "tests" / "hostiles").glob("*.json")}
+    for archivo in (
+        "grafo_lista.json", "grafo_costos.json", "grafo_dirigido_ciclo.json",
+        "laberinto_con_salida.json", "laberinto_sin_salida.json", "heuristica_manual.json",
+        "optimizacion_paisaje.json", "optimizacion_funcion.json", "objetivo_inexistente.json",
+    ):
+        assert archivo in nombrados, archivo
+    assert any(n.startswith("invalido_") for n in nombrados)
+
+
+def test_la_guia_advierte_del_riesgo_de_hill_climbing():
+    texto = GUIA.read_text(encoding="utf-8")
+    assert "Hill Climbing" in texto and "riesgo" in texto.lower()
