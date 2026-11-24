@@ -24,7 +24,8 @@ Una función de optimización o un paisaje discreto tiene su propia pantalla
 E5, los seis parámetros del genético (por defecto, los del archivo), el número de corridas y
 Ejecutar. Los parámetros se validan antes de ejecutar y el trabajo total se limita a
 ``MAX_EVALUACIONES``. Los resultados son dos pestañas: "Genético" (las seis evidencias del
-manual) y "Comparativa (N corridas)" (el mejor valor de cada corrida, su media y su desviación).
+manual) y "Comparativa (N corridas)" (el mejor valor de cada corrida, su media y su desviación, y la
+conclusión de cinco partes).
 
 Reglas que atraviesan todo el archivo:
 
@@ -65,9 +66,11 @@ from integradora.busqueda.resultado import (
 from integradora.comparativa.explicacion import (
     CRITERIOS,
     REGLAS_POR_ID,
+    ConclusionAutomatica,
     conclusion_automatica,
     explicar,
 )
+from integradora.comparativa.optimizacion import conclusion_de_corridas
 from integradora.comparativa.tabla import (
     Condicion,
     comparables,
@@ -1200,6 +1203,11 @@ def mostrar_conclusion(
         condiciones=condiciones,
         hechos=inferencia.hechos if inferencia is not None else None,
     )
+    mostrar_partes_de_la_conclusion(conclusion)
+
+
+def mostrar_partes_de_la_conclusion(conclusion: ConclusionAutomatica) -> None:
+    """Las cinco partes de una conclusión, una por bloque de markdown (manual §9.6)."""
     for parte, texto in (
         ("Criterio", conclusion.criterio),
         ("Resultados", conclusion.resultados),
@@ -1555,6 +1563,8 @@ def mostrar_corridas(
         semillas = tuple(int(semilla) for semilla in tabla["Semilla"])
         condiciones = registro_de_condiciones(problema, None, None, semillas=semillas)
         st.markdown(texto_de_condiciones(condiciones))
+    with aislar_fallos("redactar la conclusión de las corridas"):
+        mostrar_partes_de_la_conclusion(conclusion_de_corridas(problema, tabla, resumen))
 
 
 def mostrar_ultima_optimizacion(

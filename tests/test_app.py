@@ -2939,3 +2939,43 @@ def test_nombres_de_variable_hostiles_se_muestran_literales_en_optimizacion():
     ejecutar(at)
     assert not at.exception and len(at.error) == 0
     assert mejor_solucion(at).startswith("Mejor solución: a1 = ")
+
+
+PARTES_DE_LA_CONCLUSION = ["Criterio", "Resultados", "Favorecido", "Justificación", "Limitaciones"]
+
+
+def partes_de_la_conclusion(textos: list[str]) -> list[str]:
+    """Los encabezados ``**Criterio:**``... de la conclusión, en el orden en que se muestran."""
+    encontrados = (re.match(r"^\*\*([^:*]+):\*\*", texto) for texto in textos)
+    return [m.group(1) for m in encontrados if m and m.group(1) in PARTES_DE_LA_CONCLUSION]
+
+
+def test_la_comparativa_de_corridas_trae_la_conclusion_de_cinco_partes():
+    at = abrir(OPT)
+    ejecutar(at)
+    textos = texto_de(pestana(at, "Comparativa (10 corridas)"))
+    assert partes_de_la_conclusion(textos) == PARTES_DE_LA_CONCLUSION
+    (favorecido,) = [t for t in textos if t.startswith("**Favorecido:**")]
+    assert "Ninguno" in favorecido and "solo el algoritmo genético" in favorecido
+    assert any(t.startswith("**Limitaciones:**") and "No se conoce el óptimo exacto" in t for t in textos)
+
+
+def test_la_conclusion_del_paisaje_dice_su_optimo_exacto():
+    at = abrir(PAISAJE)
+    ejecutar(at)
+    textos = texto_de(pestana(at, "Comparativa (10 corridas)"))
+    (justificacion,) = [t for t in textos if t.startswith("**Justificación:**")]
+    assert "óptimo exacto del paisaje es 12" in justificacion
+
+
+def test_una_conclusion_de_corridas_que_falla_no_oculta_lo_demas(monkeypatch):
+    def falla(*args, **kwargs):
+        raise RuntimeError("falla de prueba")
+
+    monkeypatch.setattr("integradora.comparativa.optimizacion.conclusion_de_corridas", falla)
+    at = abrir(OPT)
+    ejecutar(at)
+    assert not at.exception
+    assert any("No se pudo redactar la conclusión" in e for e in errores_de(at))
+    assert len(tabla_de_corridas(at)) == 10
+    assert len(tabla_del_genetico(at)) == 121
