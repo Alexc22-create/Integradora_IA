@@ -31,6 +31,7 @@ from integradora.visual.estilo import (
     agregar_leyenda,
     nueva_figura,
     texto_seguro,
+    titular,
 )
 
 # Semilla fija: el mismo grafo se dibuja siempre igual.
@@ -493,9 +494,9 @@ def dibujar_grafo(
         con_flechas=con_detalle_de_aristas and problema.dirigido,
     )
 
+    aviso = None
     if grande:
         aviso = f"{len(nodos)} nodos: se omiten etiquetas, costos y h"
-        ax.set_title(texto_seguro(aviso), fontsize=9)
     else:
         nx.draw_networkx_labels(
             grafo, layout, font_size=tam_letra, ax=ax,
@@ -503,7 +504,7 @@ def dibujar_grafo(
         )
         if denso and (problema.dirigido or problema.ponderado):
             aviso = f"{grafo.number_of_edges()} aristas: se omiten flechas y costos"
-            ax.set_title(texto_seguro(aviso), fontsize=9)
+    titular(ax, resultado, aviso)
 
     ax.margins(MARGEN_EJES)
     agregar_leyenda(fig, _entradas_de_leyenda(grafo, inicio, objetivo, nodos_ruta))

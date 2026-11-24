@@ -1216,3 +1216,37 @@ def test_dibujar_desempeno_con_muchos_algoritmos_gira_las_etiquetas():
     assert all(len(_barras(eje)) == 9 for eje in fig.axes)
     assert fig.axes[0].get_xticklabels()[0].get_rotation() == 45
     fig.savefig(io.BytesIO(), format="png")
+
+
+# ---------------------------------------------------------------------------
+# "Sin camino" (manual §8.3, evidencia 1)
+# ---------------------------------------------------------------------------
+
+
+def test_un_grafo_sin_camino_lo_dice_en_la_figura():
+    problema = _grafo({"A": ["B"], "B": [], "Z": []})
+    sin_ruta = _bfs(problema, "A", "Z")
+    assert not sin_ruta.encontrada
+    titulo = dibujar_grafo(problema, sin_ruta, "A", "Z").axes[0].get_title()
+    assert titulo == "Sin camino"
+    con_ruta = _bfs(problema, "A", "B")
+    assert dibujar_grafo(problema, con_ruta, "A", "B").axes[0].get_title() == ""
+    assert dibujar_grafo(problema, None, "A", "Z").axes[0].get_title() == ""  # aún no se buscó
+
+
+def test_un_laberinto_sin_camino_lo_dice_en_la_figura():
+    problema = ProblemaLaberinto(matriz=[[0, 1, 0]], inicio=(0, 0), objetivo=(0, 2))
+    sin_ruta = bfs(crear_espacio(problema), (0, 0), (0, 2), registrar=False)
+    assert not sin_ruta.encontrada
+    assert dibujar_laberinto(problema, sin_ruta, (0, 0), (0, 2)).axes[0].get_title() == "Sin camino"
+    libre = ProblemaLaberinto(matriz=[[0, 0, 0]], inicio=(0, 0), objetivo=(0, 2))
+    con_ruta = bfs(crear_espacio(libre), (0, 0), (0, 2), registrar=False)
+    assert dibujar_laberinto(libre, con_ruta, (0, 0), (0, 2)).axes[0].get_title() == ""
+
+
+def test_sin_camino_se_suma_al_aviso_de_tamano():
+    grande = _grafo({f"n{i}": [] for i in range(MAX_NODOS_DETALLE + 1)})
+    sin_ruta = _bfs(grande, "n0", "n1")
+    titulo = dibujar_grafo(grande, sin_ruta, "n0", "n1").axes[0].get_title()
+    assert titulo == f"Sin camino · {MAX_NODOS_DETALLE + 1} nodos: se omiten etiquetas, costos y h"
+    _renderizar(dibujar_grafo(grande, sin_ruta, "n0", "n1"))

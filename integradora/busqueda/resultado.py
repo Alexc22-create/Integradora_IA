@@ -359,6 +359,31 @@ def resultado_final(
     )
 
 
+def condicion_de_terminacion(res: ResultadoBusqueda) -> str:
+    """Por qué terminó la búsqueda (manual §8.3, evidencia 6), en una frase.
+
+    ``Objetivo alcanzado``; ``No existe ruta (frontera vacía)`` si agotó la frontera sin
+    llegar; ``Búsqueda interrumpida antes de agotar la frontera`` si el algoritmo se detuvo
+    por otra razón (UCS con un costo negativo; la nota del resultado dice cuál);
+    ``No empezó`` si el inicio o el objetivo no son estados. Si el registro de pasos se
+    recortó, se añade que el algoritmo sí corrió completo: el tope solo acorta la tabla.
+    """
+    if res.encontrada:
+        condicion = "Objetivo alcanzado"
+    elif NOTA_SIN_RUTA in res.notas:
+        condicion = "No existe ruta (frontera vacía)"
+    elif res.expansiones == 0 and res.generados == 0:
+        condicion = "No empezó: el inicio o el objetivo no son válidos"
+    else:
+        condicion = "Búsqueda interrumpida antes de agotar la frontera"
+    if any(nota.startswith(PREFIJO_TOPE_DE_PASOS) for nota in res.notas):
+        condicion += (
+            f" (límite de pasos registrados: la tabla muestra solo los primeros "
+            f"{len(res.pasos)} de {res.expansiones}; el algoritmo corrió completo)"
+        )
+    return condicion
+
+
 def formatear_numero(valor: float) -> str:
     """Número como se muestra en tablas y notas: ``9.0`` -> ``9``, ``2.5`` -> ``2.5``.
 

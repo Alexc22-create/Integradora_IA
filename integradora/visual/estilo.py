@@ -72,6 +72,28 @@ def texto_seguro(texto: object) -> str:
     return str(texto).replace("$", "\\$")
 
 
+SIN_CAMINO = "Sin camino"
+
+
+def titular(ax: Axes, resultado: object | None, aviso: str | None = None) -> None:
+    """Título del eje: ``Sin camino`` (en rojo) si la búsqueda no encontró ruta, y el ``aviso``.
+
+    Es lo que pide el manual (§8.3) cuando no hay ruta. Con ``resultado=None`` (aún no se
+    buscó) o con una ruta encontrada solo queda el ``aviso``, si lo hay. ``resultado`` es un
+    ``ResultadoBusqueda``; se tipa como ``object`` para no importar el módulo de búsqueda.
+    """
+    sin_camino = resultado is not None and not getattr(resultado, "encontrada", True)
+    partes = ([SIN_CAMINO] if sin_camino else []) + ([aviso] if aviso else [])
+    if not partes:
+        return
+    ax.set_title(
+        texto_seguro(" · ".join(partes)),
+        fontsize=10 if sin_camino else 9,
+        color=COLOR_RUTA if sin_camino else "black",
+        fontweight="bold" if sin_camino else "normal",
+    )
+
+
 def nueva_figura(ancho: float, alto: float) -> tuple[Figure, Axes]:
     """Figura vacía con un solo eje de dibujo (``fig.axes[0]``) y márgenes mínimos."""
     fig = Figure(figsize=(ancho, alto))

@@ -19,6 +19,7 @@ from integradora.busqueda.resultado import (
     formatear_numero,
     pasos_a_dataframe,
     problemas_de_entrada,
+    condicion_de_terminacion,
     reconstruir_ruta,
     resultado_entrada_invalida,
     resultado_final,
@@ -26,6 +27,10 @@ from integradora.busqueda.resultado import (
 from integradora.datos.cargador import cargar_ejemplo
 from tests.utiles import (
     PREFIJO_SIN_H,
+    con_tope,
+    espacio_de_ejemplo,
+    espacio_grafo,
+    espacio_grafo_con_costos,
     espacio_grafo_con_heuristica,
     espacio_laberinto,
     nota_objetivo_sin_h,
@@ -1035,3 +1040,47 @@ def test_un_paso_sin_padre_declarado_muestra_guion_y_la_tabla_pasa_por_arrow():
     df, _ = pasos_a_dataframe(_resultado([_paso(0, "A"), _paso(1, "B", extra={"padre": "A"})]), esp)
     assert df["Padre"].tolist() == ["—", "A"]
     pa.Table.from_pandas(df)  # texto en toda la columna
+
+
+# ---------------------------------------------------------------------------
+# Condición de terminación (manual §8.3, evidencia 6)
+# ---------------------------------------------------------------------------
+
+
+def _correr(algoritmo: str, espacio, inicio, objetivo):
+    from integradora.busqueda import ALGORITMOS
+
+    return ALGORITMOS[algoritmo].funcion(espacio, inicio, objetivo)
+
+
+def test_condicion_de_terminacion_objetivo_alcanzado():
+    res = _correr("BFS", espacio_de_ejemplo("grafo_lista.json"), "A", "H")
+    assert condicion_de_terminacion(res) == "Objetivo alcanzado"
+
+
+def test_condicion_de_terminacion_sin_ruta_es_frontera_vacia():
+    espacio = espacio_grafo({"A": ["B"], "B": [], "Z": []})
+    res = _correr("DFS", espacio, "A", "Z")
+    assert condicion_de_terminacion(res) == "No existe ruta (frontera vacía)"
+
+
+def test_condicion_de_terminacion_cuando_no_empieza():
+    res = _correr("BFS", espacio_grafo({"A": ["B"], "B": []}), "A", "no existe")
+    assert condicion_de_terminacion(res) == "No empezó: el inicio o el objetivo no son válidos"
+
+
+def test_condicion_de_terminacion_busqueda_interrumpida():
+    espacio = espacio_grafo_con_costos({"A": {"B": -1.0, "C": 4.0}, "B": {"A": -1.0}, "C": {}})
+    res = _correr("UCS", espacio, "A", "C")
+    assert not res.encontrada and NOTA_SIN_RUTA not in res.notas
+    assert condicion_de_terminacion(res) == "Búsqueda interrumpida antes de agotar la frontera"
+
+
+def test_condicion_de_terminacion_avisa_del_limite_de_pasos(monkeypatch):
+    con_tope(monkeypatch, 3)
+    res = _correr("BFS", espacio_de_ejemplo("grafo_lista.json"), "A", "H")
+    assert res.encontrada and len(res.pasos) == 3
+    assert condicion_de_terminacion(res) == (
+        "Objetivo alcanzado (límite de pasos registrados: la tabla muestra solo los primeros 3 "
+        f"de {res.expansiones}; el algoritmo corrió completo)"
+    )

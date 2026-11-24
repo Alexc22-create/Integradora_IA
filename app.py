@@ -4,13 +4,19 @@ Este archivo solo orquesta la pantalla; ningún algoritmo ni regla vive aquí. C
 pantalla es una función pequeña, para que las etapas siguientes (genético) añadan bloques sin
 reescribir los que ya existen.
 
-El flujo, en el orden de la pantalla: resumen e incidencias del archivo, inicio y objetivo,
-"Información detectada", las dos preguntas, la recomendación del sistema experto (con las
-reglas activadas), la lista de algoritmos (por defecto, los recomendados), las advertencias de
-la selección, el botón Ejecutar y los resultados (una pestaña por algoritmo y, con dos o más,
-la pestaña "Comparativa"). Cada recarga vuelve a analizar el archivo y a consultar al sistema
-experto: entre recargas solo se guardan la última ejecución y la última recomendación de cada
-archivo (para saber cuándo reiniciar la lista de algoritmos).
+El flujo, en el orden de la pantalla: resumen e incidencias del archivo, los ajustes del
+problema (la dirección del grafo si el archivo no la declara; los movimientos y su costo en un
+laberinto), inicio y objetivo, "Información detectada", las dos preguntas, la recomendación del
+sistema experto (con las reglas activadas), el "Experimento propuesto" (pregunta, hipótesis,
+contrastes y descartes, antes de ejecutar nada), la lista de algoritmos (por defecto, los
+recomendados), las advertencias de la selección, el botón Ejecutar y los resultados: una
+pestaña por algoritmo con las seis evidencias del manual (gráfica, tabla de iteraciones, orden
+de búsqueda, ruta, resumen y condición de terminación) y, con dos o más, la pestaña
+"Comparación" (tabla, gráficas, condiciones, conclusión de cinco partes). Cada recarga vuelve a
+analizar el archivo y a consultar al sistema experto: entre recargas solo se guardan la última
+ejecución y la última recomendación de cada archivo (para saber cuándo reiniciar la lista de
+algoritmos). El botón "Reiniciar" de la barra lateral borra todo lo demás sin recargar la
+página.
 
 Reglas que atraviesan todo el archivo:
 
@@ -23,11 +29,13 @@ Reglas que atraviesan todo el archivo:
   y todo ``main()`` va envuelto una vez más.
 * **Una sola ejecución guardada**: ``st.session_state["ultima_ejecucion"]`` guarda la última
   corrida (con la inferencia que la recomendó) y solo se muestra mientras coincidan el archivo
-  y la firma actual (inicio, objetivo, algoritmos, respuestas y casilla de heurística), de
-  modo que cualquier otro widget ni la borra ni muestra resultados obsoletos.
+  y la firma actual (inicio, objetivo, algoritmos, respuestas, casilla de heurística y los
+  ajustes del problema), de modo que cualquier otro widget ni la borra ni muestra resultados
+  obsoletos.
 * **Si el sistema experto falla**, se avisa con un error corto y la pantalla se comporta como
   antes de tenerlo: se ofrecen y se marcan todos los algoritmos que admite el archivo.
 """
+import dataclasses
 import logging
 import os
 import re
@@ -41,10 +49,22 @@ from integradora.busqueda.resultado import (
     NOTA_SIN_RUTA,
     PREFIJO_ENTRADA_IGNORADA,
     ResultadoBusqueda,
+    condicion_de_terminacion,
     pasos_a_dataframe,
 )
-from integradora.comparativa.explicacion import REGLAS_POR_ID, explicar
-from integradora.comparativa.tabla import ejecutar_comparativa, tabla_comparativa
+from integradora.comparativa.explicacion import (
+    CRITERIOS,
+    REGLAS_POR_ID,
+    conclusion_automatica,
+    explicar,
+)
+from integradora.comparativa.tabla import (
+    Condicion,
+    comparables,
+    ejecutar_comparativa,
+    registro_de_condiciones,
+    tabla_comparativa,
+)
 from integradora.datos.cargador import (
     EXTENSIONES_ADMITIDAS,
     cargar_archivo,
@@ -61,8 +81,10 @@ from integradora.datos.modelos import (
     ResultadoCarga,
 )
 from integradora.datos.validador import validar_seleccion
+from integradora.experto.experimentos import Experimento, proponer_experimento
 from integradora.experto.hechos import OPCIONES_META, Hechos, analizar
 from integradora.experto.motor import PRIORIDADES, ResultadoInferencia, inferir
+from integradora.visual.comparativa import dibujar_desempeno
 from integradora.visual.grafo import dibujar_grafo
 from integradora.visual.laberinto import dibujar_laberinto
 
@@ -71,7 +93,44 @@ LOG = logging.getLogger("integradora.app")
 # Opción de la lista de archivos cuando no hay ninguno elegido.
 NINGUNO = "(ninguno)"
 # Última pestaña de los resultados, cuando se ejecutan dos o más algoritmos.
-PESTANA_COMPARATIVA = "Comparativa"
+PESTANA_COMPARATIVA = "Comparación"
+# Lo que se pregunta cuando el archivo no declara ``dirigido`` y cuando es un laberinto.
+OPCIONES_DIRECCION = ("No dirigido", "Dirigido")
+OPCIONES_MOVIMIENTOS = ("4", "8")
+AYUDA_MOVIMIENTOS = (
+    "Con 8 movimientos se permiten también las diagonales, incluso entre dos paredes que se "
+    "tocan por la esquina."
+)
+# Las seis evidencias que el manual pide por algoritmo, en su orden.
+EVIDENCIAS = (
+    "Representación gráfica",
+    "Tabla de iteraciones",
+    "Orden de búsqueda",
+    "Ruta objetivo",
+    "Resumen de ejecución",
+    "Condición de terminación",
+)
+LEYENDA_DEL_ORDEN = (
+    "Nodos expandidos, es decir, extraídos de la frontera (los visitados), en el orden en "
+    "que se procesaron."
+)
+# Criterio de la conclusión según lo que se quiso resolver, y cómo se llama cada uno.
+CRITERIO_POR_META = {
+    "menor_costo": "costo",
+    "menos_pasos": "pasos",
+    "ruta_cualquiera": "expansiones",
+    "evaluar_heuristica": "expansiones",
+}
+CRITERIO_POR_DEFECTO = "costo"
+ETIQUETAS_CRITERIO = {
+    "pasos": "Menos pasos",
+    "costo": "Menor costo",
+    "expansiones": "Menos nodos expandidos",
+    "tiempo": "Menor tiempo",
+}
+ETIQUETA_DE_LA_EXPLICACION = "Por qué ocurrió (reglas del sistema experto)"
+# Lo que ``Reiniciar`` no borra: el archivo elegido y los archivos subidos.
+CLAVES_QUE_SOBREVIVEN_AL_REINICIO = frozenset({"archivo", "subidos", "archivos", "_ids_subidos"})
 # Las tablas de iteraciones muestran como mucho tantas filas (el algoritmo corre completo).
 MAX_FILAS_TABLA = 500
 # El orden de expansión escrito en texto se acorta con más nodos que estos.
@@ -213,8 +272,22 @@ def sincronizar_subidos(subidos: list, ejemplos: list[str]) -> None:
             olvidar_ejecucion(nombre)
 
 
+def reiniciar() -> None:
+    """Deja la sesión como recién abierta, sin recargar la página.
+
+    Borra los resultados, la recomendación recordada y el estado de cada widget (respuestas,
+    inicio y objetivo, algoritmos, ajustes): al volver a dibujarse, cada uno arranca con su
+    valor por defecto. Conserva el archivo elegido y los archivos subidos (y su cargador).
+    Es el ``on_click`` del botón, que Streamlit corre antes de dibujar de nuevo la pantalla;
+    por eso puede borrar el estado de widgets que ya existían.
+    """
+    for clave in list(st.session_state.keys()):
+        if clave not in CLAVES_QUE_SOBREVIVEN_AL_REINICIO:
+            del st.session_state[clave]
+
+
 def barra_lateral() -> str:
-    """Barra lateral: sube archivos y elige cuál analizar. Devuelve el nombre elegido."""
+    """Barra lateral: sube archivos, elige cuál analizar y reinicia. Devuelve el nombre elegido."""
     ejemplos = listar_ejemplos()
     with st.sidebar:
         st.header("Archivos")
@@ -227,7 +300,14 @@ def barra_lateral() -> str:
         )
         sincronizar_subidos(subidos, ejemplos)
         opciones = [NINGUNO, *ejemplos, *st.session_state["archivos"]]
-        return st.selectbox("Archivo a analizar", opciones, key="archivo")
+        elegido = st.selectbox("Archivo a analizar", opciones, key="archivo")
+        st.button(
+            "Reiniciar",
+            on_click=reiniciar,
+            help="Borra respuestas, selecciones y resultados. Conserva el archivo elegido y "
+            "los archivos subidos.",
+        )
+        return elegido
 
 
 def obtener_carga(archivo: str) -> ResultadoCarga | None:
@@ -337,6 +417,95 @@ def elegir_nodos(archivo: str, problema: ProblemaGrafo) -> tuple[Extremo, Extrem
     return elegidos[0], elegidos[1]
 
 
+def elegir_direccion(
+    archivo: str, problema: ProblemaGrafo
+) -> tuple[ProblemaGrafo, tuple]:
+    """Pregunta la dirección del grafo solo si el archivo no la declara (manual §5 y §6).
+
+    Muestra lo que se detectó por las aristas y lo deja marcado por omisión. Devuelve el
+    problema con la dirección elegida (``con_direccion``: con "No dirigido" se agregan las
+    aristas inversas que falten) y la tupla de ajustes que entra en la firma de la ejecución.
+    Si el archivo declara ``dirigido`` no pregunta nada y devuelve el problema tal cual.
+    """
+    if problema.direccion_declarada:
+        return problema, ()
+    detectado = "Dirigido" if problema.dirigido else "No dirigido"
+    motivo = (
+        "hay aristas sin su inversa" if problema.dirigido else "todas las aristas tienen su inversa"
+    )
+    st.markdown(
+        f"El archivo no declara si el grafo es dirigido. Por sus aristas se detectó: "
+        f"**{detectado}** ({motivo})."
+    )
+    elegida = st.radio(
+        "Dirección de las aristas",
+        OPCIONES_DIRECCION,
+        index=OPCIONES_DIRECCION.index(detectado),
+        horizontal=True,
+        key=f"direccion::{archivo}",
+        help="No dirigido: cada arista se recorre en los dos sentidos (se agregan las inversas "
+        "que falten). Dirigido: solo en el sentido en que está escrita.",
+    )
+    dirigido = elegida == "Dirigido"
+    return problema.con_direccion(dirigido), (dirigido,)
+
+
+def elegir_movimientos(
+    archivo: str, problema: ProblemaLaberinto
+) -> tuple[ProblemaLaberinto, tuple]:
+    """Movimientos permitidos (4 u 8) y costo por movimiento de un laberinto.
+
+    Arrancan con lo que declara el archivo. El costo de la diagonal es el del archivo si lo
+    declara y, si no, el mismo que el del movimiento recto. Devuelve una copia del laberinto
+    con lo elegido y la tupla de ajustes de la firma.
+    """
+    posicion = OPCIONES_MOVIMIENTOS.index(str(problema.movimientos)) if str(
+        problema.movimientos
+    ) in OPCIONES_MOVIMIENTOS else 0
+    columnas = st.columns(2)
+    with columnas[0]:
+        movimientos = st.radio(
+            "Movimientos permitidos",
+            OPCIONES_MOVIMIENTOS,
+            index=posicion,
+            horizontal=True,
+            key=f"movimientos::{archivo}",
+            help=AYUDA_MOVIMIENTOS,
+        )
+    with columnas[1]:
+        costo = st.number_input(
+            "Costo por movimiento",
+            min_value=0.0,
+            value=float(problema.costo_movimiento),
+            step=0.5,
+            key=f"costo_movimiento::{archivo}",
+            help="Lo que cuesta cada movimiento recto (y la diagonal, si el archivo no declara "
+            "otro costo para ella).",
+        )
+    costo = float(problema.costo_movimiento) if costo is None else float(costo)  # campo vaciado
+    elegido = dataclasses.replace(problema, movimientos=int(movimientos), costo_movimiento=costo)
+    if elegido.movimientos == 8:
+        origen = (
+            "el del archivo" if problema.costo_diagonal is not None else "igual que el recto"
+        )
+        st.caption(
+            f"Cada movimiento recto cuesta {costo:g}; cada diagonal cuesta "
+            f"{elegido.costo_de_diagonal:g} ({origen}). {AYUDA_MOVIMIENTOS}"
+        )
+    return elegido, (elegido.movimientos, costo)
+
+
+def elegir_ajustes(archivo: str, problema: ProblemaDeBusqueda) -> tuple[ProblemaDeBusqueda, tuple]:
+    """Las preguntas sobre el propio problema, antes de elegir inicio y objetivo.
+
+    Devuelve el problema ya ajustado y los valores elegidos, que van a la firma de la
+    ejecución (cambiar uno deja obsoletos los resultados).
+    """
+    if isinstance(problema, ProblemaGrafo):
+        return elegir_direccion(archivo, problema)
+    return elegir_movimientos(archivo, problema)
+
+
 def _celda_por_defecto(
     declarada: Extremo, esquina: tuple[int, int], tamano: tuple[int, int], rol: str
 ) -> tuple[int, int]:
@@ -441,7 +610,12 @@ def algoritmos_ofrecidos(
     return ofrecidos, [nombre for nombre in ofrecidos if nombre in inferencia.recomendados]
 
 
-def elegir_algoritmos(archivo: str, opciones: list[str], por_defecto: list[str]) -> list[str]:
+def elegir_algoritmos(
+    archivo: str,
+    opciones: list[str],
+    por_defecto: list[str],
+    marcar: list[str] | None = None,
+) -> list[str]:
     """Casillas de algoritmos, en el orden del registro.
 
     Si cambian las opciones o los marcados por defecto (otro objetivo, otra respuesta, la
@@ -452,21 +626,44 @@ def elegir_algoritmos(archivo: str, opciones: list[str], por_defecto: list[str])
     la última recomendación y, cuando cambia, se asigna la nueva al estado del widget (la vía
     de Streamlit para cambiar un valor desde el código, que también actualiza lo que ve el
     usuario). Esa asignación y ``default`` no pueden ir juntos: en esa recarga no se pasa.
+
+    ``marcar`` (el botón del experimento propuesto, que se dibuja antes que esta lista) pide
+    marcar justo esos algoritmos, aunque la recomendación no haya cambiado: se asigna igual
+    que un cambio de recomendación, pero con esos nombres.
     """
     clave = f"algoritmos::{archivo}"
     recomendacion = (tuple(opciones), tuple(por_defecto))
     cambio = st.session_state.get(f"recomendacion::{archivo}") != recomendacion
     if cambio:
-        st.session_state[clave] = list(por_defecto)
         st.session_state[f"recomendacion::{archivo}"] = recomendacion
+    reasignar = cambio or marcar is not None
+    if reasignar:
+        st.session_state[clave] = list(por_defecto if marcar is None else marcar)
     elegidos = st.multiselect(
         "Algoritmos",
         opciones,
-        default=None if cambio else por_defecto,
+        default=None if reasignar else por_defecto,
         key=clave,
         help="Van marcados los recomendados; puedes cambiarlos.",
     )
     return [nombre for nombre in ALGORITMOS if nombre in elegidos]
+
+
+def avisar_costo_unitario(problema: ProblemaDeBusqueda, algoritmos: list[str]) -> None:
+    """Avisa que un grafo sin costos se ejecuta con costo 1 por arista cuando eso importa.
+
+    BFS y DFS no usan los costos; UCS y A* sí. Si el grafo no los trae y se va a ejecutar
+    alguno de los dos, el costo de la ruta es su número de pasos y UCS se comporta como BFS.
+    """
+    if not isinstance(problema, ProblemaGrafo) or problema.ponderado:
+        return
+    usan = [nombre for nombre in algoritmos if nombre in ("UCS", "A*")]
+    if usan:
+        nombres = " y ".join(markdown_seguro(nombre) for nombre in usan)
+        st.info(
+            f"Este grafo no trae costos: con {nombres} cada arista cuesta 1 (costo unitario "
+            "asumido), así que el costo de la ruta es su número de pasos."
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -575,6 +772,108 @@ def consultar_experto(
     return inferencia, (meta, prioridad, usar_heuristica)
 
 
+def nombre_de_extremo(extremo: Extremo) -> str | None:
+    """El nombre con que se escribe un nodo o una celda en los textos del experimento."""
+    if extremo is None:
+        return None
+    return extremo if isinstance(extremo, str) else f"({extremo[0]}, {extremo[1]})"
+
+
+def _lista_en_markdown(encabezado: str, lineas: list[str]) -> str:
+    """Un encabezado en negritas con una lista de lineas ya escapadas debajo."""
+    return "\n".join([f"**{encabezado}:**", "", *(f"- {linea}" for linea in lineas)])
+
+
+def mostrar_experimento(
+    archivo: str, experimento: Experimento, ofrecidos: list[str]
+) -> list[str] | None:
+    """El experimento que propone el sistema experto, antes de ejecutar nada.
+
+    Pregunta, hipótesis, algoritmo principal y con quién se contrasta, métricas, condiciones
+    comunes, otros compatibles, lo descartado (con lo que faltaría en el archivo) y las reglas
+    que lo sustentan. Devuelve los algoritmos que pide marcar el botón (los del experimento
+    que se pueden ejecutar) si se pulsó, y ``None`` si no.
+    """
+    seguro = markdown_seguro
+    with st.container(border=True):
+        st.markdown(f"**{seguro(experimento.titulo)}**")
+        st.markdown(f"**Pregunta:** {seguro(experimento.pregunta)}")
+        st.markdown(f"**Hipótesis:** {seguro(experimento.hipotesis)}")
+        st.markdown(f"**Algoritmo principal:** {seguro(experimento.principal)}")
+        if experimento.contrastes:
+            st.markdown(
+                "**Se contrasta con:** " + ", ".join(seguro(nombre) for nombre in experimento.contrastes)
+            )
+        st.markdown("**Métricas:** " + ", ".join(seguro(metrica) for metrica in experimento.metricas))
+        if experimento.condiciones:
+            st.markdown(
+                _lista_en_markdown(
+                    "Condiciones comunes", [seguro(texto) for texto in experimento.condiciones]
+                )
+            )
+        if experimento.alternativas:
+            st.markdown(
+                "**Otros compatibles (no entran al experimento):** "
+                + ", ".join(seguro(nombre) for nombre in experimento.alternativas)
+            )
+        if experimento.descartados:
+            st.markdown(
+                _lista_en_markdown(
+                    "Descartados",
+                    [
+                        f"{seguro(nombre)}: {seguro(razon)}"
+                        for nombre, razon in experimento.descartados.items()
+                    ],
+                )
+            )
+        if experimento.datos_requeridos:
+            st.markdown(
+                _lista_en_markdown(
+                    "Para poder compararlos habría que añadir al archivo",
+                    [seguro(dato) for dato in experimento.datos_requeridos],
+                )
+            )
+        if experimento.reglas:
+            st.markdown(
+                "**Reglas activadas:** "
+                + ", ".join(seguro(regla) for regla in experimento.reglas)
+                + " (el detalle está en «Reglas activadas», arriba)."
+            )
+        del_experimento = [
+            nombre for nombre in (experimento.principal, *experimento.contrastes) if nombre in ofrecidos
+        ]
+        marcar = st.button(
+            "Marcar los algoritmos del experimento",
+            key=f"marcar_experimento::{archivo}",
+            disabled=not del_experimento,
+            help="Deja marcados en la lista de abajo solo el algoritmo principal y sus contrastes.",
+        )
+    return del_experimento if marcar else None
+
+
+def panel_del_experimento(
+    archivo: str, inferencia: ResultadoInferencia | None, objetivo: Extremo, ofrecidos: list[str]
+) -> tuple[Experimento | None, list[str] | None]:
+    """Propone y muestra el experimento. Devuelve ``(experimento, algoritmos_a_marcar)``.
+
+    Sin inferencia (el motor falló) no hay panel. Si proponerlo o mostrarlo falla, el error se
+    aísla y la pantalla sigue sin experimento.
+    """
+    if inferencia is None:
+        return None, None
+    st.subheader("Experimento propuesto")
+    with aislar_fallos("proponer el experimento"):
+        experimento = proponer_experimento(inferencia, nombre_de_extremo(objetivo))
+        if experimento is None:
+            st.caption(
+                "El sistema experto no propone un experimento para esta combinación: elige "
+                "los algoritmos a mano."
+            )
+            return None, None
+        return experimento, mostrar_experimento(archivo, experimento, ofrecidos)
+    return None, None
+
+
 def _grupo_de_algoritmos(
     encabezado: str, algoritmos: list[str], advertencias: dict[str, list[str]]
 ) -> str:
@@ -644,17 +943,14 @@ def ejecutar_algoritmos(
 ) -> dict[str, ResultadoBusqueda | None]:
     """Corre cada algoritmo por separado; el que falla queda en ``None`` y los demás siguen.
 
-    Con dos o más se usa ``ejecutar_comparativa`` (uno por uno), que además mide el tiempo de
-    cada uno para la pestaña "Comparativa"; con uno solo no hay con qué comparar y se corre
-    directo, sin cronometrar.
+    Siempre se usa ``ejecutar_comparativa`` (uno por uno): además de la ruta mide el tiempo de
+    cada algoritmo, que el resumen de ejecución muestra aunque se corra uno solo, y deja en el
+    resultado el inicio, el objetivo y la huella del problema que la comparación revisa.
     """
     resultados: dict[str, ResultadoBusqueda | None] = {}
     for nombre in algoritmos:
         try:
-            if len(algoritmos) >= 2:
-                resultados[nombre] = ejecutar_comparativa(espacio, inicio, objetivo, [nombre])[0]
-            else:
-                resultados[nombre] = ALGORITMOS[nombre].funcion(espacio, inicio, objetivo)
+            resultados[nombre] = ejecutar_comparativa(espacio, inicio, objetivo, [nombre])[0]
         except Exception:
             LOG.exception("Falló el algoritmo %s", nombre)
             resultados[nombre] = None
@@ -679,27 +975,69 @@ def mostrar_notas(notas: list[str]) -> None:
         st.caption(f"… y {_plural(resto, 'entrada ignorada', 'entradas ignoradas')} más")
 
 
+def tiene_ruta(res: ResultadoBusqueda) -> bool:
+    """El algoritmo llegó al objetivo y dejó la ruta."""
+    return bool(res.encontrada and res.ruta)
+
+
 def mostrar_ruta(res: ResultadoBusqueda, espacio: EspacioBusqueda) -> None:
-    """La ruta (o el aviso de que no existe), sus cifras y las notas del algoritmo."""
-    notas = list(res.notas)
-    if res.encontrada and res.ruta:
+    """Evidencia 4: la ruta objetivo, o el aviso expreso de que no existe."""
+    if tiene_ruta(res):
         ruta = " → ".join(markdown_seguro(espacio.nombre(estado)) for estado in res.ruta)
         st.success(f"Ruta: {ruta}")
     else:
         # Esta rama tiene su propio aviso: la nota de que no existe ruta si el algoritmo la
-        # dejó, o uno genérico (búsqueda interrumpida, entrada inválida). Las demás notas
-        # van abajo, al mismo nivel que cuando hay ruta.
-        st.warning(markdown_seguro(NOTA_SIN_RUTA if NOTA_SIN_RUTA in notas else AVISO_SIN_RUTA))
-        notas = [nota for nota in notas if nota != NOTA_SIN_RUTA]
+        # dejó, o uno genérico (búsqueda interrumpida, entrada inválida).
+        st.warning(
+            markdown_seguro(NOTA_SIN_RUTA if NOTA_SIN_RUTA in res.notas else AVISO_SIN_RUTA)
+        )
+
+
+def _texto_de_tiempo(tiempo_s: float | None) -> str:
+    """El tiempo en milisegundos con las cifras que valen la pena; ``no medido`` sin tiempo."""
+    if tiempo_s is None:
+        return "no medido"
+    milisegundos = tiempo_s * 1000
+    if milisegundos >= 100:
+        return f"{milisegundos:.0f} ms"
+    if milisegundos >= 1:
+        return f"{milisegundos:.1f} ms"
+    return f"{milisegundos:.3f} ms"
+
+
+def mostrar_resumen(res: ResultadoBusqueda) -> None:
+    """Evidencia 5: costo, longitud del camino, nodos expandidos, iteraciones y tiempo.
+
+    Sin ruta, en lugar de la longitud del camino dice expresamente ``Sin camino``.
+    """
     cifras = [f"**Expansiones:** {res.expansiones}", f"**Generados:** {res.generados}"]
     if res.costo is not None:
         cifras.insert(0, f"**Costo:** {res.costo:g}")
     st.markdown(" · ".join(cifras))
+    if tiene_ruta(res):
+        camino = (
+            f"**Longitud del camino:** {_plural(len(res.ruta) - 1, 'paso', 'pasos')} "
+            f"({_plural(len(res.ruta), 'nodo', 'nodos')})"
+        )
+    else:
+        camino = "**Sin camino**: no hay ruta del inicio al objetivo"
+    st.markdown(
+        f"{camino} · **Iteraciones:** {res.expansiones} · "
+        f"**Tiempo:** {_texto_de_tiempo(res.tiempo_s)}"
+    )
+
+
+def mostrar_terminacion(res: ResultadoBusqueda) -> None:
+    """Evidencia 6: por qué terminó la búsqueda, y las notas del algoritmo."""
+    st.markdown(markdown_seguro(condicion_de_terminacion(res)))
+    # La nota de que no existe ruta ya es el aviso de la evidencia 4.
+    notas = [nota for nota in res.notas if tiene_ruta(res) or nota != NOTA_SIN_RUTA]
     mostrar_notas(notas)
 
 
 def mostrar_orden(res: ResultadoBusqueda, espacio: EspacioBusqueda) -> None:
-    """Orden en que se expandieron los estados (acortado si son muchos)."""
+    """Evidencia 3: orden en que se expandieron los estados (acortado si son muchos)."""
+    st.caption(LEYENDA_DEL_ORDEN)
     if not res.orden_expansion:
         return
     visibles = res.orden_expansion[:MAX_NODOS_EN_ORDEN]
@@ -711,7 +1049,7 @@ def mostrar_orden(res: ResultadoBusqueda, espacio: EspacioBusqueda) -> None:
 
 
 def mostrar_tabla(res: ResultadoBusqueda, espacio: EspacioBusqueda) -> None:
-    """Tabla de iteraciones, recortada a ``MAX_FILAS_TABLA`` filas con aviso."""
+    """Evidencia 2: tabla de iteraciones, recortada a ``MAX_FILAS_TABLA`` filas con aviso."""
     if not res.pasos:
         st.caption("La búsqueda no llegó a iterar.")
         return
@@ -727,7 +1065,7 @@ def mostrar_tabla(res: ResultadoBusqueda, espacio: EspacioBusqueda) -> None:
 def mostrar_grafica(
     res: ResultadoBusqueda, problema: ProblemaDeBusqueda, inicio: Extremo, objetivo: Extremo
 ) -> None:
-    """Dibujo del grafo o del laberinto con la ruta y el orden de expansión."""
+    """Evidencia 1: dibujo del grafo o del laberinto con la ruta y el orden de expansión."""
     if isinstance(problema, ProblemaGrafo):
         figura = dibujar_grafo(problema, res, inicio, objetivo)
     else:
@@ -743,30 +1081,118 @@ def mostrar_algoritmo(
     inicio: Extremo,
     objetivo: Extremo,
 ) -> None:
-    """Contenido de la pestaña de un algoritmo; cada bloque falla por separado."""
+    """Contenido de la pestaña de un algoritmo: las seis evidencias del manual, numeradas.
+
+    Cada bloque falla por separado y, aunque falle, los demás se muestran con su encabezado.
+    """
     seguro = markdown_seguro(nombre)
     if res is None:
         st.error(f"No se pudo ejecutar {seguro} con este archivo.")
         return
-    with aislar_fallos(f"mostrar la ruta de {seguro}"):
-        mostrar_ruta(res, espacio)
-    with aislar_fallos(f"mostrar el orden de búsqueda de {seguro}"):
-        mostrar_orden(res, espacio)
-    with aislar_fallos(f"mostrar la tabla de iteraciones de {seguro}"):
-        mostrar_tabla(res, espacio)
-    with aislar_fallos(f"dibujar la gráfica de {seguro}"):
-        mostrar_grafica(res, problema, inicio, objetivo)
+    bloques = (
+        (f"dibujar la gráfica de {seguro}", lambda: mostrar_grafica(res, problema, inicio, objetivo)),
+        (f"mostrar la tabla de iteraciones de {seguro}", lambda: mostrar_tabla(res, espacio)),
+        (f"mostrar el orden de búsqueda de {seguro}", lambda: mostrar_orden(res, espacio)),
+        (f"mostrar la ruta de {seguro}", lambda: mostrar_ruta(res, espacio)),
+        (f"mostrar el resumen de ejecución de {seguro}", lambda: mostrar_resumen(res)),
+        (
+            f"mostrar la condición de terminación de {seguro}",
+            lambda: mostrar_terminacion(res),
+        ),
+    )
+    for numero, (evidencia, (descripcion, mostrar)) in enumerate(zip(EVIDENCIAS, bloques), start=1):
+        st.markdown(f"##### {numero}. {evidencia}")
+        with aislar_fallos(descripcion):
+            mostrar()
+
+
+def elegir_criterio(archivo: str, meta: str | None) -> str:
+    """Criterio de la conclusión; arranca con el que corresponde a lo que se quiso resolver."""
+    por_defecto = CRITERIO_POR_META.get(meta, CRITERIO_POR_DEFECTO)
+    return st.selectbox(
+        "Criterio de comparación",
+        CRITERIOS,
+        index=CRITERIOS.index(por_defecto),
+        format_func=lambda codigo: ETIQUETAS_CRITERIO.get(codigo, codigo),
+        key=f"criterio::{archivo}",
+        help="Cambiarlo cambia la conclusión, no vuelve a ejecutar nada.",
+    )
+
+
+def texto_de_condiciones(condiciones: list[Condicion]) -> str:
+    """El registro de condiciones como lista de markdown (``- **Costos:** ...``)."""
+    lineas = [f"- **{markdown_seguro(c.nombre)}:** {markdown_seguro(c.valor)}" for c in condiciones]
+    return "\n".join(["**Condiciones de la comparación**", "", *lineas])
+
+
+def mostrar_conclusion(
+    resultados: list[ResultadoBusqueda],
+    criterio: str,
+    experimento: Experimento | None,
+    condiciones: list[Condicion],
+    inferencia: ResultadoInferencia | None,
+) -> None:
+    """La conclusión automática en sus cinco partes, una por bloque de markdown.
+
+    Si los resultados no son comparables (otro inicio, otro objetivo, otro problema), antes
+    de la conclusión se dice por qué.
+    """
+    ok, motivos = comparables(resultados, criterio)
+    if not ok:
+        st.warning(
+            markdown_seguro("No se pueden comparar estos resultados: " + " ".join(motivos))
+        )
+    conclusion = conclusion_automatica(
+        resultados,
+        criterio,
+        experimento=experimento,
+        condiciones=condiciones,
+        hechos=inferencia.hechos if inferencia is not None else None,
+    )
+    for parte, texto in (
+        ("Criterio", conclusion.criterio),
+        ("Resultados", conclusion.resultados),
+        ("Favorecido", conclusion.favorecido),
+        ("Justificación", conclusion.justificacion),
+        ("Limitaciones", conclusion.limitaciones),
+    ):
+        st.markdown(f"**{parte}:** {markdown_seguro(texto)}")
 
 
 def mostrar_comparativa(
-    resultados: list[ResultadoBusqueda], inferencia: ResultadoInferencia | None
+    archivo: str,
+    resultados: list[ResultadoBusqueda],
+    problema: ProblemaDeBusqueda,
+    inicio: Extremo,
+    objetivo: Extremo,
+    inferencia: ResultadoInferencia | None,
+    experimento: Experimento | None,
+    meta: str | None,
 ) -> None:
-    """La tabla comparativa y su explicación, un párrafo por bloque de markdown."""
+    """La pestaña "Comparación": tabla, gráficas de desempeño, condiciones y conclusión.
+
+    Cada bloque se aísla: si falla la tabla, las gráficas (que salen de ella) se omiten y lo
+    demás se muestra igual.
+    """
+    tabla = None
     with aislar_fallos("mostrar la tabla comparativa"):
-        st.dataframe(tabla_comparativa(resultados), hide_index=True)
+        tabla = tabla_comparativa(resultados)
+        st.dataframe(tabla, hide_index=True)
+    if tabla is not None:
+        with aislar_fallos("dibujar las gráficas de desempeño"):
+            st.pyplot(dibujar_desempeno(tabla))
+    condiciones: list[Condicion] = []
+    with aislar_fallos("registrar las condiciones de la comparación"):
+        condiciones = registro_de_condiciones(problema, inicio, objetivo)
+        st.markdown(texto_de_condiciones(condiciones))
+    criterio = elegir_criterio(archivo, meta)
+    with aislar_fallos("redactar la conclusión de la comparación"):
+        mostrar_conclusion(resultados, criterio, experimento, condiciones, inferencia)
     with aislar_fallos("explicar la comparativa"):
-        for parrafo in explicar(resultados, inferencia).split("\n\n"):
-            st.markdown(markdown_seguro(parrafo))
+        texto = explicar(resultados, inferencia)
+        with st.expander(ETIQUETA_DE_LA_EXPLICACION):
+            for parrafo in texto.split("\n\n"):
+                st.markdown(markdown_seguro(parrafo))
 
 
 def mostrar_ultima_ejecucion(
@@ -776,15 +1202,17 @@ def mostrar_ultima_ejecucion(
     espacio: EspacioBusqueda,
     inicio: Extremo,
     objetivo: Extremo,
+    experimento: Experimento | None = None,
+    meta: str | None = None,
 ) -> None:
     """Muestra la última ejecución solo si es de este archivo y de esta selección."""
     ultima = st.session_state.get("ultima_ejecucion")
     if not ultima or ultima["archivo"] != archivo or ultima["firma"] != firma:
         return
     resultados = ultima["resultados"]
-    # La comparativa solo usa lo que salió bien, y necesita al menos dos resultados.
-    comparables = [res for res in resultados.values() if res is not None]
-    con_comparativa = len(comparables) >= 2
+    # La comparación solo usa lo que salió bien, y necesita al menos dos resultados.
+    validos = [res for res in resultados.values() if res is not None]
+    con_comparativa = len(validos) >= 2
     st.subheader("Resultados")
     pestanas = st.tabs([*resultados, PESTANA_COMPARATIVA] if con_comparativa else list(resultados))
     for pestana, (nombre, res) in zip(pestanas, resultados.items()):
@@ -792,7 +1220,10 @@ def mostrar_ultima_ejecucion(
             mostrar_algoritmo(nombre, res, problema, espacio, inicio, objetivo)
     if con_comparativa:
         with pestanas[-1]:
-            mostrar_comparativa(comparables, ultima.get("inferencia"))
+            mostrar_comparativa(
+                archivo, validos, problema, inicio, objetivo,
+                ultima.get("inferencia"), experimento, meta,
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -800,7 +1231,8 @@ def mostrar_ultima_ejecucion(
 # ---------------------------------------------------------------------------
 
 def pantalla_de_busqueda(archivo: str, problema: ProblemaDeBusqueda) -> None:
-    """Elegir inicio, objetivo y algoritmos; ejecutar; ver los resultados."""
+    """Ajustar el problema, elegir inicio, objetivo y algoritmos; ejecutar; ver los resultados."""
+    problema, ajustes = elegir_ajustes(archivo, problema)
     espacio = crear_espacio(problema)
     inicio, objetivo = elegir_extremos(archivo, problema)
     if isinstance(problema, ProblemaLaberinto):
@@ -808,7 +1240,9 @@ def pantalla_de_busqueda(archivo: str, problema: ProblemaDeBusqueda) -> None:
     inferencia, respuestas = consultar_experto(archivo, problema, objetivo)
     opciones = opciones_de_algoritmos(espacio, objetivo, tiene_costos_negativos(problema))
     opciones, por_defecto = algoritmos_ofrecidos(opciones, inferencia)
-    algoritmos = elegir_algoritmos(archivo, opciones, por_defecto)
+    experimento, marcar = panel_del_experimento(archivo, inferencia, objetivo, opciones)
+    algoritmos = elegir_algoritmos(archivo, opciones, por_defecto, marcar)
+    avisar_costo_unitario(problema, algoritmos)
 
     incidencias = validar_seleccion(problema, inicio, objetivo)
     mostrar_incidencias(incidencias)
@@ -816,8 +1250,9 @@ def pantalla_de_busqueda(archivo: str, problema: ProblemaDeBusqueda) -> None:
         st.warning("Elige al menos un algoritmo para poder ejecutar.")
     bloqueado = not algoritmos or any(i.severidad == "error" for i in incidencias)
 
-    # Cambiar una respuesta o la casilla de heurística también deja obsoletos los resultados.
-    firma = (inicio, objetivo, tuple(algoritmos), *respuestas)
+    # Cambiar una respuesta, la casilla de heurística o un ajuste del problema (la dirección,
+    # los movimientos, su costo) también deja obsoletos los resultados.
+    firma = (inicio, objetivo, tuple(algoritmos), *respuestas, *ajustes)
     if st.button("Ejecutar", type="primary", disabled=bloqueado) and not bloqueado:
         st.session_state["ultima_ejecucion"] = {
             "archivo": archivo,
@@ -825,7 +1260,9 @@ def pantalla_de_busqueda(archivo: str, problema: ProblemaDeBusqueda) -> None:
             "resultados": ejecutar_algoritmos(espacio, inicio, objetivo, algoritmos),
             "inferencia": inferencia,
         }
-    mostrar_ultima_ejecucion(archivo, firma, problema, espacio, inicio, objetivo)
+    mostrar_ultima_ejecucion(
+        archivo, firma, problema, espacio, inicio, objetivo, experimento, respuestas[0]
+    )
 
 
 def pantalla() -> None:
