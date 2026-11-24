@@ -49,8 +49,8 @@ from integradora.datos.validador import (
 # Las notas del profe escriben ".jason", por eso se acepta además de ".json".
 EXTENSIONES_ADMITIDAS = (".json", ".jason", ".txt")
 
-# Carpeta ``ejemplos/`` junto al paquete, sin depender del directorio actual.
-_CARPETA_EJEMPLOS = Path(__file__).resolve().parents[2] / "ejemplos"
+# Carpeta ``ejemplos_json/`` junto al paquete, sin depender del directorio actual.
+_CARPETA_EJEMPLOS = Path(__file__).resolve().parents[2] / "ejemplos_json"
 
 # Tras este número de errores el resto se resume en una sola advertencia.
 _MAX_ERRORES = 20
@@ -995,7 +995,7 @@ def cargar_archivo(nombre: str, contenido: bytes) -> ResultadoCarga:
 
 
 def listar_ejemplos() -> list[str]:
-    """Nombres de los archivos de la carpeta ``ejemplos/``, en orden alfabético."""
+    """Nombres de los archivos de la carpeta ``ejemplos_json/``, en orden alfabético."""
     try:
         return sorted(
             ruta.name for ruta in _CARPETA_EJEMPLOS.glob("*.json") if ruta.is_file()
@@ -1006,7 +1006,7 @@ def listar_ejemplos() -> list[str]:
 
 @_nunca_lanza
 def cargar_ejemplo(nombre: str) -> ResultadoCarga:
-    """Carga uno de los archivos de ``ejemplos/`` (solo nombres de la lista)."""
+    """Carga uno de los archivos de ``ejemplos_json/`` (solo nombres de la lista)."""
     disponibles = listar_ejemplos()
     if nombre not in disponibles:
         return _fallo(

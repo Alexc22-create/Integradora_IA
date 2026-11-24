@@ -4,10 +4,10 @@ import copy
 import pytest
 
 from integradora.busqueda.espacio import crear_espacio
-from integradora.datos.cargador import cargar_ejemplo, listar_ejemplos
+from integradora.datos.cargador import cargar_ejemplo
 from integradora.datos.modelos import Heuristica
 from integradora.experto.hechos import OPCIONES_META, analizar
-from tests.utiles import adyacencia_aleatoria, con_limite, objetivos_validos, problema_grafo
+from tests.utiles import adyacencia_aleatoria, con_limite, ejemplos_validos, objetivos_validos, problema_grafo
 
 CLAVES = [
     "tipo",
@@ -19,7 +19,7 @@ CLAVES = [
     "heuristica_admisible",
     "n_nodos",
 ]
-EJEMPLOS = listar_ejemplos()
+EJEMPLOS = ejemplos_validos()
 
 
 def test_hechos_grafo_lista():

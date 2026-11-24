@@ -19,8 +19,11 @@ from matplotlib.figure import Figure
 from integradora.busqueda.resultado import ResultadoBusqueda
 from integradora.datos.modelos import ProblemaGrafo
 from integradora.visual.estilo import (
+    COLOR_ACTUAL,
     COLOR_ARISTA,
     COLOR_BORDE,
+    COLOR_EXPLORADO,
+    COLOR_FRONTERA,
     COLOR_INICIO,
     COLOR_NODO,
     COLOR_OBJETIVO,
@@ -33,6 +36,7 @@ from integradora.visual.estilo import (
     texto_seguro,
     titular,
 )
+from integradora.visual.pasos import Situacion, aviso_del_paso, situacion_del_paso
 
 # Semilla fija: el mismo grafo se dibuja siempre igual.
 SEMILLA_LAYOUT = 42
@@ -290,11 +294,16 @@ def _dimensiones(
     return max(tamano, TAMANO_MINIMO), letra
 
 
-def _numeros_de_visita(resultado: ResultadoBusqueda | None) -> dict[str, int]:
-    """``{nodo: n}``, con n = posición del nodo en ``orden_expansion`` más uno."""
+def _numeros_de_visita(
+    resultado: ResultadoBusqueda | None, hasta: int | None = None
+) -> dict[str, int]:
+    """``{nodo: n}``, con n = posición del nodo en ``orden_expansion`` más uno.
+
+    Con ``hasta`` solo cuentan las primeras ``hasta`` expansiones (el paso a paso).
+    """
     visitas: dict[str, int] = {}
     orden = (resultado.orden_expansion if resultado else None) or []
-    for n, estado in enumerate(orden, start=1):
+    for n, estado in enumerate(orden[:hasta], start=1):
         if isinstance(estado, str):
             visitas.setdefault(estado, n)
     return visitas
@@ -400,22 +409,35 @@ def _dibujar_costos(
 
 
 def _estilo_de_nodos(
-    nodos: list[str], inicio, objetivo, nodos_ruta: set[str]
+    nodos: list[str],
+    inicio,
+    objetivo,
+    nodos_ruta: set[str],
+    situacion: Situacion | None = None,
 ) -> tuple[list[str], list[str], list[float]]:
     """Relleno, borde y grosor del borde de cada nodo, en el orden de ``nodos``.
 
     El inicio y el objetivo tienen relleno propio (el inicio gana si coinciden); el resto
     de la ruta va relleno de rojo. Todo nodo de la ruta, incluidos el inicio y el
     objetivo, lleva además el borde rojo y grueso.
+
+    En el paso a paso (``situacion``) el nodo actual gana a todo; después van el inicio y
+    el objetivo, y luego la frontera y lo ya expandido.
     """
     rellenos, bordes, grosores = [], [], []
     for nodo in nodos:
-        if nodo == inicio:
+        if situacion is not None and nodo == situacion.actual:
+            rellenos.append(COLOR_ACTUAL)
+        elif nodo == inicio:
             rellenos.append(COLOR_INICIO)
         elif nodo == objetivo:
             rellenos.append(COLOR_OBJETIVO)
         elif nodo in nodos_ruta:
             rellenos.append(COLOR_RUTA)
+        elif situacion is not None and nodo in situacion.frontera:
+            rellenos.append(COLOR_FRONTERA)
+        elif situacion is not None and nodo in situacion.explorados:
+            rellenos.append(COLOR_EXPLORADO)
         else:
             rellenos.append(COLOR_NODO)
         bordes.append(COLOR_RUTA if nodo in nodos_ruta else COLOR_BORDE)
@@ -424,14 +446,25 @@ def _estilo_de_nodos(
 
 
 def _entradas_de_leyenda(
-    grafo: nx.Graph, inicio, objetivo, nodos_ruta: set[str]
+    grafo: nx.Graph,
+    inicio,
+    objetivo,
+    nodos_ruta: set[str],
+    situacion: Situacion | None = None,
 ) -> list[tuple[str, str]]:
-    """Solo lo que aparece en el dibujo: inicio, objetivo y ruta."""
+    """Solo lo que aparece en el dibujo: inicio, objetivo y ruta; en el paso a paso, los
+    tres colores del paso (siempre, porque explican cómo leer la figura)."""
     entradas = []
     if inicio in grafo:
         entradas.append(("Inicio", COLOR_INICIO))
     if objetivo in grafo:
         entradas.append(("Objetivo", COLOR_OBJETIVO))
+    if situacion is not None:
+        entradas += [
+            ("Actual", COLOR_ACTUAL),
+            ("Frontera", COLOR_FRONTERA),
+            ("Explorado", COLOR_EXPLORADO),
+        ]
     if nodos_ruta:
         entradas.append(("Ruta", COLOR_RUTA))
     return entradas
@@ -442,6 +475,7 @@ def dibujar_grafo(
     resultado: ResultadoBusqueda | None = None,
     inicio: str | None = None,
     objetivo: str | None = None,
+    paso: int | None = None,
 ) -> Figure:
     """Figura del grafo con la ruta en rojo y, si hay ``resultado``, el orden de expansión.
 
@@ -452,6 +486,11 @@ def dibujar_grafo(
       propio; la ruta, en rojo (nodos y aristas).
     - Con más de 150 nodos se omiten las etiquetas, ``visita``, ``h``, costos y flechas; con
       más de 300 aristas, solo costos y flechas. La ruta en rojo se conserva siempre.
+    - Con ``paso`` (un entero; fuera de rango se ajusta) se dibuja el estado después de esa
+      iteración: el nodo actual de ``COLOR_ACTUAL``, la frontera amarilla, lo ya expandido
+      verde y el resto gris. Sin ruta en rojo y con los números de visita solo hasta ese
+      paso. Sin ``resultado``, sin pasos o con un ``paso`` que no es entero se dibuja como
+      si no se hubiera pedido.
 
     Una ruta vacía, ``resultado=None`` o un inicio/objetivo que no está en el grafo no
     lanzan excepciones. La figura se crea sin pyplot y no hay que cerrarla.
@@ -474,17 +513,21 @@ def dibujar_grafo(
     grande = len(nodos) > MAX_NODOS_DETALLE
     denso = grafo.number_of_edges() > MAX_ARISTAS_DETALLE
     con_detalle_de_aristas = not grande and not denso
-    nodos_ruta, aristas_ruta = _ruta_en_el_grafo(resultado, grafo)
+    situacion = situacion_del_paso(resultado, paso)
+    nodos_ruta, aristas_ruta = (
+        _ruta_en_el_grafo(resultado, grafo) if situacion is None else (set(), [])
+    )
     etiquetas = {}
     if not grande:
         heuristica = problema.heuristica
         mostrar_h = heuristica is not None and (objetivo is None or objetivo == heuristica.objetivo)
-        etiquetas = _etiquetas(problema, nodos, _numeros_de_visita(resultado), mostrar_h)
+        visitas = _numeros_de_visita(resultado, None if situacion is None else situacion.indice + 1)
+        etiquetas = _etiquetas(problema, nodos, visitas, mostrar_h)
     lineas = max((etiqueta.count("\n") + 1 for etiqueta in etiquetas.values()), default=1)
     tam_nodo, tam_letra = _dimensiones(len(nodos), mayor_capa, alto, lineas)
 
     # Una sola colección de nodos: un color por nodo, en el orden de ``adyacencia``.
-    rellenos, bordes, grosores = _estilo_de_nodos(nodos, inicio, objetivo, nodos_ruta)
+    rellenos, bordes, grosores = _estilo_de_nodos(nodos, inicio, objetivo, nodos_ruta, situacion)
     nx.draw_networkx_nodes(
         grafo, layout, nodelist=nodos, node_color=rellenos, edgecolors=bordes,
         linewidths=grosores, node_size=tam_nodo, ax=ax,
@@ -504,10 +547,13 @@ def dibujar_grafo(
         )
         if denso and (problema.dirigido or problema.ponderado):
             aviso = f"{grafo.number_of_edges()} aristas: se omiten flechas y costos"
-    titular(ax, resultado, aviso)
+    if situacion is None:
+        titular(ax, resultado, aviso)
+    else:  # "Sin camino" solo al llegar al final: antes sería adelantar el resultado
+        titular(ax, resultado if situacion.es_la_ultima else None, aviso_del_paso(situacion, aviso))
 
     ax.margins(MARGEN_EJES)
-    agregar_leyenda(fig, _entradas_de_leyenda(grafo, inicio, objetivo, nodos_ruta))
+    agregar_leyenda(fig, _entradas_de_leyenda(grafo, inicio, objetivo, nodos_ruta, situacion))
     if problema.ponderado and con_detalle_de_aristas:  # al final: ya no cambia transData
         _dibujar_costos(grafo, layout, ax, tam_letra, tam_nodo)
     return fig

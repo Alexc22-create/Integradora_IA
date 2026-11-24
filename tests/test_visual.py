@@ -1250,3 +1250,167 @@ def test_sin_camino_se_suma_al_aviso_de_tamano():
     titulo = dibujar_grafo(grande, sin_ruta, "n0", "n1").axes[0].get_title()
     assert titulo == f"Sin camino · {MAX_NODOS_DETALLE + 1} nodos: se omiten etiquetas, costos y h"
     _renderizar(dibujar_grafo(grande, sin_ruta, "n0", "n1"))
+
+
+# ---------------------------------------------------------------------------
+# Paso a paso: el estado de la búsqueda después de la iteración k
+# ---------------------------------------------------------------------------
+
+
+def _con_pasos(algoritmo: str, ejemplo: str, inicio, objetivo) -> tuple:
+    from integradora.busqueda import ALGORITMOS
+
+    problema = _problema(ejemplo)
+    return problema, ALGORITMOS[algoritmo].funcion(crear_espacio(problema), inicio, objetivo)
+
+
+def _colores_de_nodos(fig: Figure) -> list:
+    return [tuple(color) for color in fig.axes[0].collections[0].get_facecolor()]
+
+
+def test_el_color_del_nodo_actual_se_distingue_del_objetivo_y_de_lo_demas():
+    colores = [
+        estilo.COLOR_ACTUAL, estilo.COLOR_FRONTERA, estilo.COLOR_EXPLORADO, COLOR_OBJETIVO,
+        COLOR_INICIO, COLOR_NODO,
+    ]
+    rgb = np.array([mcolors.to_rgb(c) for c in colores])
+    for i in range(len(rgb)):
+        for j in range(i + 1, len(rgb)):
+            assert np.linalg.norm(rgb[i] - rgb[j]) > 0.25, (colores[i], colores[j])
+
+
+def test_paso_pinta_nodo_actual():
+    problema, res = _con_pasos("BFS", "grafo_lista.json", "A", "H")
+    nodos = list(problema.adyacencia)
+    paso = res.pasos[2]
+    fig = dibujar_grafo(problema, res, "A", "H", paso=2)
+    assert paso.actual == "C"
+    assert _es_color(_color_de_nodo(fig, nodos, paso.actual), estilo.COLOR_ACTUAL)
+    # La frontera va de amarillo y lo ya expandido, de verde; el resto, gris.
+    assert paso.frontera_despues == ["D", "E", "F"]
+    for nodo in paso.frontera_despues:
+        assert _es_color(_color_de_nodo(fig, nodos, nodo), estilo.COLOR_FRONTERA), nodo
+    assert _es_color(_color_de_nodo(fig, nodos, "B"), estilo.COLOR_EXPLORADO)  # ya se expandió
+    assert _es_color(_color_de_nodo(fig, nodos, "G"), COLOR_NODO)  # aún sin tocar
+    # El inicio y el objetivo conservan su color propio mientras no sean el nodo actual.
+    assert _es_color(_color_de_nodo(fig, nodos, "A"), COLOR_INICIO)
+    assert _es_color(_color_de_nodo(fig, nodos, "H"), COLOR_OBJETIVO)
+
+
+def test_paso_en_el_objetivo_pinta_el_actual_aunque_sea_el_objetivo():
+    problema, res = _con_pasos("BFS", "grafo_lista.json", "A", "H")
+    nodos = list(problema.adyacencia)
+    fig = dibujar_grafo(problema, res, "A", "H", paso=len(res.pasos) - 1)
+    assert res.pasos[-1].actual == "H"
+    assert _es_color(_color_de_nodo(fig, nodos, "H"), estilo.COLOR_ACTUAL)
+
+
+def test_paso_con_frontera_de_costos_pinta_los_nodos_y_no_las_tuplas():
+    problema, res = _con_pasos("UCS", "grafo_costos.json", "A", "H")
+    assert isinstance(res.pasos[1].frontera_despues[0], tuple)  # (costo, nodo)
+    nodos = list(problema.adyacencia)
+    fig = dibujar_grafo(problema, res, "A", "H", paso=1)
+    for _, nodo in res.pasos[1].frontera_despues:
+        assert _es_color(_color_de_nodo(fig, nodos, nodo), estilo.COLOR_FRONTERA), nodo
+
+
+def test_paso_oculta_la_ruta_y_los_numeros_de_visita_futuros():
+    problema, res = _con_pasos("BFS", "grafo_lista.json", "A", "H")
+    fig = dibujar_grafo(problema, res, "A", "H", paso=1)
+    assert not any(_es_color(c, COLOR_RUTA) for c in _colores_de_nodos(fig))
+    textos = " ".join(texto.get_text() for texto in fig.axes[0].texts)
+    assert "visita=1" in textos and "visita=2" in textos
+    assert "visita=3" not in textos
+    leyenda = [t.get_text() for t in fig.legends[0].get_texts()]
+    assert {"Actual", "Frontera", "Explorado"} <= set(leyenda)
+    assert "Ruta" not in leyenda
+
+
+def test_sin_paso_el_grafo_sigue_mostrando_la_ruta_completa():
+    problema, res = _con_pasos("BFS", "grafo_lista.json", "A", "H")
+    fig = dibujar_grafo(problema, res, "A", "H")
+    assert any(_es_color(c, COLOR_RUTA) for c in _colores_de_nodos(fig))
+    assert fig.legends[0].get_texts()[-1].get_text() == "Ruta"
+
+
+def test_paso_fuera_de_rango_se_ajusta_al_primero_o_al_ultimo():
+    problema, res = _con_pasos("BFS", "grafo_lista.json", "A", "H")
+    assert _colores_de_nodos(dibujar_grafo(problema, res, "A", "H", paso=-7)) == _colores_de_nodos(
+        dibujar_grafo(problema, res, "A", "H", paso=0)
+    )
+    ultimo = len(res.pasos) - 1
+    assert _colores_de_nodos(dibujar_grafo(problema, res, "A", "H", paso=10**9)) == _colores_de_nodos(
+        dibujar_grafo(problema, res, "A", "H", paso=ultimo)
+    )
+
+
+@pytest.mark.parametrize("paso", [3, "2", 1.5, None, True])
+def test_paso_sin_resultado_o_sin_pasos_o_de_otro_tipo_no_cambia_el_dibujo(paso):
+    problema = _problema("grafo_lista.json")
+    base = _colores_de_nodos(dibujar_grafo(problema, None, "A", "H"))
+    assert _colores_de_nodos(dibujar_grafo(problema, None, "A", "H", paso=paso)) == base
+    sin_pasos = _bfs(problema, "A", "H")  # registrar=False: sin pasos
+    assert sin_pasos.pasos == []
+    sin_ruta = _colores_de_nodos(dibujar_grafo(problema, sin_pasos, "A", "H"))
+    assert _colores_de_nodos(dibujar_grafo(problema, sin_pasos, "A", "H", paso=paso)) == sin_ruta
+
+
+@pytest.mark.parametrize("paso", ["2", 1.5, True])
+def test_paso_que_no_es_un_entero_se_ignora_y_dibuja_el_resultado_completo(paso):
+    problema, res = _con_pasos("BFS", "grafo_lista.json", "A", "H")
+    assert _colores_de_nodos(dibujar_grafo(problema, res, "A", "H", paso=paso)) == _colores_de_nodos(
+        dibujar_grafo(problema, res, "A", "H")
+    )
+
+
+def test_paso_del_grafo_con_ciclo_dirigido_se_dibuja_en_todos_los_pasos():
+    problema, res = _con_pasos("DFS", "grafo_dirigido_ciclo.json", "A", "E")
+    for k in range(len(res.pasos)):
+        fig = dibujar_grafo(problema, res, "A", "E", paso=k)
+        _renderizar(fig)
+
+
+def test_paso_del_laberinto_pinta_actual_frontera_y_explorado():
+    problema, res = _con_pasos("BFS", "laberinto_con_salida.json", (0, 0), (4, 4))
+    paso = res.pasos[2]
+    assert paso.actual == (1, 1)
+    fig = dibujar_laberinto(problema, res, (0, 0), (4, 4), paso=2)
+    assert _es_color(_color_de_celda(fig, *paso.actual), estilo.COLOR_ACTUAL)
+    assert paso.frontera_despues
+    for celda in paso.frontera_despues:
+        assert _es_color(_color_de_celda(fig, *celda), estilo.COLOR_FRONTERA), celda
+    assert _es_color(_color_de_celda(fig, 0, 1), estilo.COLOR_EXPLORADO)  # ya se expandió
+    assert _es_color(_color_de_celda(fig, 0, 0), COLOR_INICIO)
+    assert _es_color(_color_de_celda(fig, 4, 4), COLOR_OBJETIVO)
+    assert _es_color(_color_de_celda(fig, 0, 2), COLOR_PARED)
+    assert _es_color(_color_de_celda(fig, 4, 0), estilo.COLOR_LIBRE)  # aún sin tocar
+
+
+def test_paso_del_laberinto_con_frontera_de_costos_pinta_las_celdas():
+    problema, res = _con_pasos("UCS", "laberinto_con_salida.json", (0, 0), (4, 4))
+    paso = res.pasos[2]
+    assert isinstance(paso.frontera_despues[0][1], tuple)  # (costo, celda)
+    fig = dibujar_laberinto(problema, res, (0, 0), (4, 4), paso=2)
+    for _, celda in paso.frontera_despues:
+        assert _es_color(_color_de_celda(fig, *celda), estilo.COLOR_FRONTERA), celda
+
+
+def test_paso_del_laberinto_oculta_ruta_y_numeros_futuros_y_acepta_limites():
+    problema, res = _con_pasos("BFS", "laberinto_con_salida.json", (0, 0), (4, 4))
+    fig = dibujar_laberinto(problema, res, (0, 0), (4, 4), paso=1)
+    assert sorted(_textos(fig)) == ["1", "2"]  # solo lo expandido hasta ese paso
+    for fila, columna in res.ruta[1:-1]:
+        assert not _es_color(_color_de_celda(fig, fila, columna), COLOR_RUTA)
+    leyenda = [t.get_text() for t in fig.legends[0].get_texts()]
+    assert {"Actual", "Frontera", "Explorado"} <= set(leyenda) and "Ruta" not in leyenda
+    for paso in (-4, 10**9, "2", True, None):
+        _renderizar(dibujar_laberinto(problema, res, (0, 0), (4, 4), paso=paso))
+    sin_resultado = dibujar_laberinto(problema, None, (0, 0), (4, 4), paso=3)
+    assert sorted(set(np.asarray(sin_resultado.axes[0].images[0].get_array()).ravel())) == [0, 1, 4, 5]
+
+
+def test_el_laberinto_sin_paso_sigue_mostrando_la_ruta_completa():
+    problema, res = _con_pasos("BFS", "laberinto_con_salida.json", (0, 0), (4, 4))
+    fig = dibujar_laberinto(problema, res, (0, 0), (4, 4))
+    fila, columna = res.ruta[len(res.ruta) // 2]
+    assert _es_color(_color_de_celda(fig, fila, columna), COLOR_RUTA)

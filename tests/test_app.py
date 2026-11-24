@@ -41,7 +41,7 @@ from integradora.datos.modelos import (
 from integradora.experto.hechos import OPCIONES_META, analizar
 from integradora.experto.motor import PRIORIDADES
 from integradora.experto.reglas import REGLAS, describir_efecto
-from tests.utiles import EJEMPLOS_DE_BUSQUEDA, extremos_validos
+from tests.utiles import EJEMPLOS_DE_BUSQUEDA, ejemplos_validos, extremos_validos
 
 RUTA_APP = Path(__file__).resolve().parents[1] / "app.py"
 NINGUNO = "(ninguno)"
@@ -1341,7 +1341,7 @@ def test_una_pared_con_nombre_de_archivo_hostil_no_rompe():
 # Todos los ejemplos: la demo con archivos que nadie ha visto
 # ---------------------------------------------------------------------------
 
-EJEMPLOS = listar_ejemplos()
+EJEMPLOS = ejemplos_validos()
 
 
 def algoritmos_ofrecidos(problema, objetivo) -> list[str]:

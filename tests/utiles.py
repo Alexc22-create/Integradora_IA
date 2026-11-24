@@ -49,11 +49,16 @@ def objetivos_validos(problema: Problema) -> list:
 
 
 def espacio_de_ejemplo(ejemplo: str) -> EspacioBusqueda:
-    """Espacio de búsqueda del archivo ``ejemplos/<ejemplo>``."""
+    """Espacio de búsqueda del archivo ``ejemplos_json/<ejemplo>``."""
     return crear_espacio(cargar_ejemplo(ejemplo).problema)
 
 
-# Los archivos de ``ejemplos/`` que son un grafo, un árbol o un laberinto (no la optimización).
+def ejemplos_validos() -> list[str]:
+    """Los archivos de ``ejemplos_json/`` que cargan bien (los ``invalido_*`` fallan a propósito)."""
+    return [nombre for nombre in listar_ejemplos() if cargar_ejemplo(nombre).ok]
+
+
+# Los archivos de ``ejemplos_json/`` que son un grafo, un árbol o un laberinto (no la optimización).
 EJEMPLOS_DE_BUSQUEDA = [
     nombre
     for nombre in listar_ejemplos()

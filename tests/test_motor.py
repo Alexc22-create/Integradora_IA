@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from integradora.datos.cargador import cargar_ejemplo, listar_ejemplos
+from integradora.datos.cargador import cargar_ejemplo
 from integradora.experto import exportar, motor
 from integradora.experto.exportar import exportar_base_conocimientos, main
 from integradora.experto.hechos import OPCIONES_META, analizar
@@ -21,9 +21,9 @@ from integradora.experto.reglas import (
     Regla,
     describir_efecto,
 )
-from tests.utiles import con_limite, objetivos_validos, problema_grafo
+from tests.utiles import con_limite, ejemplos_validos, objetivos_validos, problema_grafo
 
-EJEMPLOS = listar_ejemplos()
+EJEMPLOS = ejemplos_validos()
 CINCO = ["BFS", "DFS", "UCS", "Greedy", "A*"]
 RAIZ = Path(__file__).resolve().parents[1]
 
@@ -35,7 +35,7 @@ def _hechos(tipo, **cambios):
 
 
 def _inferir(ejemplo, objetivo, meta, prioridad="garantia"):
-    """El motor sobre un archivo de ``ejemplos/``, como lo llamará la interfaz."""
+    """El motor sobre un archivo de ``ejemplos_json/``, como lo llamará la interfaz."""
     return inferir(analizar(cargar_ejemplo(ejemplo).problema, objetivo), meta, prioridad)
 
 

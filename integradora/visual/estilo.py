@@ -14,6 +14,12 @@ COLOR_INICIO = "#5b9bd5"
 COLOR_OBJETIVO = "#ff9f1c"
 COLOR_RUTA = "red"
 COLOR_BORDE = "#555555"
+
+# Paso a paso: el nodo (o celda) que se expande en esa iteración, la frontera y lo ya
+# expandido. El actual es morado a propósito: el naranja se parecería al del objetivo.
+COLOR_ACTUAL = "#8e44ad"
+COLOR_FRONTERA = "#f7dc6f"
+COLOR_EXPLORADO = "#82e0aa"
 COLOR_ARISTA = "#9a9a9a"
 
 # Un color por algoritmo de búsqueda (paleta de Okabe e Ito, distinguible con daltonismo),

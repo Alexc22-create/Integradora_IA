@@ -1,0 +1,6 @@
+{
+  "tipo": "optimizacion",
+  "problema": "paisaje_discreto",
+  "dominio": {"min": 0, "max": 4, "paso": 1},
+  "valores_objetivo": [1, 2, 3]
+}

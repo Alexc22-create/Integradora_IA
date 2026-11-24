@@ -3,7 +3,7 @@ import dataclasses
 
 import pytest
 
-from integradora.datos.cargador import cargar_ejemplo, listar_ejemplos
+from integradora.datos.cargador import cargar_ejemplo
 from integradora.experto.exportar import exportar_base_conocimientos
 from integradora.experto.experimentos import (
     CATALOGO_EXPERIMENTOS,
@@ -13,11 +13,11 @@ from integradora.experto.experimentos import (
 from integradora.experto.hechos import OPCIONES_META, analizar
 from integradora.experto.motor import PRIORIDADES, inferir
 from integradora.experto.reglas import REGLAS
-from tests.utiles import objetivos_validos
+from tests.utiles import ejemplos_validos, objetivos_validos
 
 
 def _proponer(ejemplo, objetivo, meta, prioridad="garantia", *, nombre_objetivo=None):
-    """El experimento para un archivo de ``ejemplos/``, como lo pedirá la interfaz."""
+    """El experimento para un archivo de ``ejemplos_json/``, como lo pedirá la interfaz."""
     hechos = analizar(cargar_ejemplo(ejemplo).problema, objetivo)
     return proponer_experimento(inferir(hechos, meta, prioridad), nombre_objetivo)
 
@@ -159,7 +159,7 @@ def test_sin_objetivo_elegido_no_se_sabe_si_la_h_sirve():
 # --- invariantes ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("ejemplo", listar_ejemplos())
+@pytest.mark.parametrize("ejemplo", ejemplos_validos())
 def test_nunca_propone_algoritmo_excluido(ejemplo):
     problema = cargar_ejemplo(ejemplo).problema
     for objetivo in objetivos_validos(problema):
