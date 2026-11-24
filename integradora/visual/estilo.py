@@ -16,6 +16,17 @@ COLOR_RUTA = "red"
 COLOR_BORDE = "#555555"
 COLOR_ARISTA = "#9a9a9a"
 
+# Un color por algoritmo de búsqueda (paleta de Okabe e Ito, distinguible con daltonismo),
+# el mismo en todas las gráficas de la comparativa; los que no están aquí van en gris.
+COLORES_ALGORITMO = {
+    "BFS": "#0072B2",
+    "DFS": "#E69F00",
+    "UCS": "#009E73",
+    "Greedy": "#CC79A7",
+    "A*": "#D55E00",
+}
+COLOR_ALGORITMO_DESCONOCIDO = "#999999"
+
 # Laberinto.
 COLOR_LIBRE = "white"
 COLOR_PARED = "#2b2b2b"

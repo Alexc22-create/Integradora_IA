@@ -40,7 +40,14 @@ class Paso:
 
 @dataclass
 class ResultadoBusqueda:
-    """Lo que devuelve un algoritmo de búsqueda."""
+    """Lo que devuelve un algoritmo de búsqueda.
+
+    Los algoritmos solo llenan hasta ``generados`` (y ``notas``). Los demás campos los pone
+    la comparativa (``ejecutar_comparativa``): el ``tiempo_s`` medido, la ``memoria_kib`` de
+    pico y de qué corrida viene el resultado (``inicio``, ``objetivo`` y la ``huella`` del
+    problema), para saber si dos resultados se pueden comparar. Valen ``None`` mientras no
+    se hayan medido o anotado.
+    """
 
     algoritmo: str
     encontrada: bool
@@ -52,6 +59,10 @@ class ResultadoBusqueda:
     generados: int
     tiempo_s: float | None = None
     notas: list[str] = field(default_factory=list)
+    memoria_kib: float | None = None
+    inicio: Estado | None = None
+    objetivo: Estado | None = None
+    huella: str | None = None
 
 
 # Columnas de traza que pide el manual del proyecto (§8.2) para cada algoritmo. Todas

@@ -13,6 +13,7 @@ import itertools
 import math
 import re
 import time
+import tracemalloc
 
 import pandas as pd
 import pyarrow as pa
@@ -22,10 +23,23 @@ from integradora.busqueda import ALGORITMOS, Algoritmo
 from integradora.busqueda.bfs import bfs
 from integradora.busqueda.espacio import crear_espacio
 from integradora.busqueda.resultado import NOTA_SIN_RUTA
-from integradora.comparativa.explicacion import explicar
-from integradora.comparativa.tabla import ejecutar_comparativa, tabla_comparativa
+from integradora.comparativa.explicacion import (
+    ConclusionAutomatica,
+    conclusion_automatica,
+    explicar,
+)
+from integradora.comparativa.tabla import (
+    Condicion,
+    comparables,
+    ejecutar_comparativa,
+    huella_del_problema,
+    memoria_pico_kib,
+    registro_de_condiciones,
+    tabla_comparativa,
+)
 from integradora.datos.cargador import cargar_ejemplo
-from integradora.datos.modelos import Heuristica
+from integradora.datos.modelos import Heuristica, ParametrosGA
+from integradora.experto.experimentos import proponer_experimento
 from integradora.experto.hechos import OPCIONES_META, analizar
 from integradora.experto.motor import PRIORIDADES, inferir
 from tests.utiles import (
@@ -50,6 +64,7 @@ COLUMNAS_ESPERADAS = [
     "Expansiones",
     "Generados",
     "Tiempo (ms)",
+    "Memoria pico (KiB)",
 ]
 TIPOS_ESPERADOS = {
     "Algoritmo": "object",
@@ -60,6 +75,7 @@ TIPOS_ESPERADOS = {
     "Expansiones": "int64",
     "Generados": "int64",
     "Tiempo (ms)": "float64",
+    "Memoria pico (KiB)": "float64",
 }
 TIPOS_ARROW = {
     "Costo": pa.float64(),
@@ -67,6 +83,7 @@ TIPOS_ARROW = {
     "Expansiones": pa.int64(),
     "Generados": pa.int64(),
     "Tiempo (ms)": pa.float64(),
+    "Memoria pico (KiB)": pa.float64(),
 }
 
 
@@ -137,8 +154,9 @@ def test_tiempos(monkeypatch):
     llamadas = espiar(monkeypatch, CINCO)
     resultados = ejecutar_comparativa(espacio_de_ejemplo(EXTENDIDO), "A", "H", CINCO)
     for nombre in CINCO:
-        # La corrida que registra va primero (y calienta); luego las 20 cronometradas.
-        assert llamadas[nombre] == [True] + [False] * 20
+        # La corrida que registra va primero (y calienta); luego las 20 cronometradas y,
+        # al final y aparte, la de la memoria.
+        assert llamadas[nombre] == [True] + [False] * 20 + [False]
     for res in resultados:
         assert isinstance(res.tiempo_s, float) and res.tiempo_s > 0
         assert len(res.pasos) > 0  # el resultado devuelto es el de la corrida que registra
@@ -150,7 +168,7 @@ def test_los_resultados_van_en_el_orden_pedido_y_sin_duplicados(monkeypatch):
     espacio = espacio_de_ejemplo(EXTENDIDO)
     resultados = ejecutar_comparativa(espacio, "A", "H", ["A*", "BFS", "A*", "UCS", "BFS"], 2)
     assert [res.algoritmo for res in resultados] == ["A*", "BFS", "UCS"]
-    assert all(llamada == [True, False, False] for llamada in llamadas.values())
+    assert all(llamada == [True, False, False, False] for llamada in llamadas.values())
     assert ejecutar_comparativa(espacio, "A", "H", []) == []
 
 
@@ -183,7 +201,9 @@ def test_el_error_de_un_algoritmo_se_propaga():
 )
 def test_el_tiempo_es_la_mediana(monkeypatch, duraciones, mediana):
     instalar_falso(monkeypatch, duraciones)
-    [res] = ejecutar_comparativa(None, "A", "B", ["Falso"], repeticiones=len(duraciones))
+    [res] = ejecutar_comparativa(
+        None, "A", "B", ["Falso"], repeticiones=len(duraciones), medir_memoria=False
+    )
     assert res.tiempo_s == pytest.approx(mediana)
     assert res.expansiones == 1  # el resultado es el de la corrida que registra
     assert res.notas == []
@@ -202,7 +222,9 @@ def test_el_presupuesto_corta_las_repeticiones(
     monkeypatch, duracion, presupuesto, corridas, limite
 ):
     llamadas = instalar_falso(monkeypatch, itertools.repeat(duracion))
-    [res] = ejecutar_comparativa(None, "A", "B", ["Falso"], presupuesto_s=presupuesto)
+    [res] = ejecutar_comparativa(
+        None, "A", "B", ["Falso"], presupuesto_s=presupuesto, medir_memoria=False
+    )
     assert llamadas == [True] + [False] * corridas
     assert res.notas == [f"Tiempo: mediana de {corridas} corridas (límite de {limite} s)"]
     assert res.tiempo_s == pytest.approx(duracion)
@@ -210,7 +232,7 @@ def test_el_presupuesto_corta_las_repeticiones(
 
 def test_con_menos_de_tres_repeticiones_no_hay_nota(monkeypatch):
     llamadas = instalar_falso(monkeypatch, itertools.repeat(10.0))
-    [res] = ejecutar_comparativa(None, "A", "B", ["Falso"], repeticiones=2)
+    [res] = ejecutar_comparativa(None, "A", "B", ["Falso"], repeticiones=2, medir_memoria=False)
     assert llamadas == [True, False, False]
     assert res.notas == []
 
@@ -226,7 +248,7 @@ def test_la_nota_de_tiempo_va_despues_de_las_del_algoritmo():
 
 def test_el_tiempo_nunca_es_cero(monkeypatch):
     instalar_falso(monkeypatch, itertools.repeat(0.0))  # un reloj que no avanza
-    [res] = ejecutar_comparativa(None, "A", "B", ["Falso"])
+    [res] = ejecutar_comparativa(None, "A", "B", ["Falso"], medir_memoria=False)
     assert res.tiempo_s > 0
 
 
@@ -247,7 +269,7 @@ def test_tabla_del_caso_extendido_completa(extendido):
     tabla = tabla_comparativa(extendido)
     ruta_corta = "A → C → F → H"
     ruta_de_pasos = "A → B → E → H"
-    assert tabla.drop(columns="Tiempo (ms)").to_dict("records") == [
+    assert tabla.drop(columns=["Tiempo (ms)", "Memoria pico (KiB)"]).to_dict("records") == [
         {"Algoritmo": "BFS", "¿Encontró ruta?": "Sí", "Ruta": ruta_de_pasos, "Costo": 14.0,
          "Pasos": 3, "Expansiones": 8, "Generados": 8},
         {"Algoritmo": "DFS", "¿Encontró ruta?": "Sí", "Ruta": ruta_de_pasos, "Costo": 14.0,
@@ -666,3 +688,582 @@ def test_cada_ejemplo_se_compara_y_se_explica(ejemplo, meta, prioridad):
 
     texto = explicar(resultados, inferir(analizar(problema, objetivo), meta, prioridad))
     assert texto and not re.search(r"\b(None|nan|inf)\b", texto, re.IGNORECASE)
+
+
+# ---------------------------------------------------------------------------
+# Memoria pico (complementaria al tiempo)
+# ---------------------------------------------------------------------------
+
+def test_memoria_pico_positiva_y_no_cambia_resultados():
+    espacio = espacio_de_ejemplo(EXTENDIDO)
+    antes = bfs(espacio, "A", "H")
+    kib = memoria_pico_kib(lambda: bfs(espacio, "A", "H"))
+    assert isinstance(kib, float) and kib > 0
+    assert bfs(espacio, "A", "H") == antes  # medir no altera lo que calcula el algoritmo
+    assert not tracemalloc.is_tracing()  # y no deja tracemalloc encendido
+
+
+def test_memoria_pico_crece_con_el_problema():
+    chico = espacio_laberinto([[0] * 5 for _ in range(5)])
+    grande = espacio_laberinto([[0] * 40 for _ in range(40)])
+    kib_chico = memoria_pico_kib(lambda: bfs(chico, (0, 0), (4, 4), registrar=False))
+    kib_grande = memoria_pico_kib(lambda: bfs(grande, (0, 0), (39, 39), registrar=False))
+    assert kib_grande > kib_chico > 0
+
+
+def test_memoria_pico_no_apaga_un_tracemalloc_que_ya_estaba_encendido():
+    tracemalloc.start()
+    try:
+        assert memoria_pico_kib(lambda: [0] * 1000) > 0
+        assert tracemalloc.is_tracing()
+    finally:
+        tracemalloc.stop()
+
+
+def test_memoria_pico_propaga_el_error_y_apaga_tracemalloc():
+    with pytest.raises(ZeroDivisionError):
+        memoria_pico_kib(lambda: 1 / 0)
+    assert not tracemalloc.is_tracing()
+
+
+def test_la_comparativa_mide_la_memoria_de_cada_algoritmo(extendido):
+    assert all(res.memoria_kib is not None and res.memoria_kib > 0 for res in extendido)
+
+
+def test_sin_medir_memoria_el_resultado_no_la_trae(monkeypatch):
+    llamadas = espiar(monkeypatch, ["BFS"])
+    [res] = ejecutar_comparativa(
+        espacio_de_ejemplo(EXTENDIDO), "A", "H", ["BFS"], 3, medir_memoria=False
+    )
+    assert res.memoria_kib is None
+    assert llamadas["BFS"] == [True, False, False, False]  # sin la corrida de la memoria
+
+
+def test_la_corrida_de_la_memoria_no_cuenta_para_el_tiempo(monkeypatch):
+    # La del registro, las 3 cronometradas del presupuesto y, aparte, la de la memoria: esa
+    # no mueve el reloj, así que la mediana sale solo de las cronometradas.
+    llamadas = instalar_falso(monkeypatch, itertools.repeat(0.5))
+    [res] = ejecutar_comparativa(None, "A", "B", ["Falso"], presupuesto_s=0.5)
+    assert llamadas == [True] + [False] * 3 + [False]
+    assert res.tiempo_s == pytest.approx(0.5)
+    assert res.memoria_kib is not None and res.memoria_kib >= 0
+
+
+def test_tabla_incluye_memoria(extendido):
+    tabla = tabla_comparativa(extendido)
+    assert tabla.columns[-1] == "Memoria pico (KiB)"
+    assert (tabla["Memoria pico (KiB)"] > 0).all()
+    assert tabla["Memoria pico (KiB)"].tolist() == [res.memoria_kib for res in extendido]
+    # Un resultado sin medir deja la celda vacía, no un cero.
+    sin_medir = tabla_comparativa([resultado_busqueda("BFS", ["A"], 0.0)])
+    assert math.isnan(sin_medir.loc[0, "Memoria pico (KiB)"])
+
+
+# ---------------------------------------------------------------------------
+# huella del problema y comparables
+# ---------------------------------------------------------------------------
+
+def test_la_comparativa_anota_inicio_objetivo_y_huella(extendido):
+    assert {(res.inicio, res.objetivo) for res in extendido} == {("A", "H")}
+    huellas = {res.huella for res in extendido}
+    assert len(huellas) == 1 and isinstance(huellas.pop(), str)
+
+
+def test_la_huella_distingue_problemas_con_los_mismos_extremos():
+    lista, extendido = espacio_de_ejemplo("grafo_lista.json"), espacio_de_ejemplo(EXTENDIDO)
+    # Los dos tienen A y H: solo la huella los distingue.
+    assert huella_del_problema(lista) != huella_del_problema(extendido)
+    assert huella_del_problema(extendido) == huella_del_problema(espacio_de_ejemplo(EXTENDIDO))
+    # Un costo distinto es otro problema; un laberinto con una pared de más, también.
+    costos = espacio_grafo_con_costos({"A": {"B": 1}, "B": {}})
+    assert huella_del_problema(costos) != huella_del_problema(
+        espacio_grafo_con_costos({"A": {"B": 2}, "B": {}})
+    )
+    assert huella_del_problema(espacio_laberinto([[0, 0], [0, 0]])) != huella_del_problema(
+        espacio_laberinto([[0, 0], [1, 0]])
+    )
+    assert huella_del_problema(None) is None  # sin espacio no hay con qué calcularla
+
+
+def test_comparables_acepta_los_resultados_de_una_misma_comparativa(extendido):
+    assert comparables(extendido) == (True, [])
+    assert comparables(extendido[:1]) == (True, [])  # uno solo no mezcla nada
+
+
+def test_comparables_rechaza_problemas_distintos():
+    de_lista = ejecutar_comparativa(espacio_de_ejemplo("grafo_lista.json"), "A", "H", ["BFS"], 1)
+    de_extendido = ejecutar_comparativa(espacio_de_ejemplo(EXTENDIDO), "A", "H", ["UCS"], 1)
+    ok, motivos = comparables([*de_lista, *de_extendido])
+    assert not ok
+    assert len(motivos) == 1 and "problemas distintos" in motivos[0]
+
+
+def test_comparables_rechaza_objetivos_distintos():
+    espacio = espacio_de_ejemplo(EXTENDIDO)
+    hacia_h = ejecutar_comparativa(espacio, "A", "H", ["UCS"], 1)
+    hacia_g = ejecutar_comparativa(espacio, "A", "G", ["BFS"], 1)
+    ok, motivos = comparables([*hacia_h, *hacia_g])
+    assert not ok
+    assert any("objetivos distintos" in m and "H" in m and "G" in m for m in motivos)
+
+
+def test_comparables_rechaza_inicios_distintos():
+    espacio = espacio_de_ejemplo(EXTENDIDO)
+    desde_a = ejecutar_comparativa(espacio, "A", "H", ["UCS"], 1)
+    desde_b = ejecutar_comparativa(espacio, "B", "H", ["BFS"], 1)
+    ok, motivos = comparables([*desde_a, *desde_b])
+    assert not ok and any("inicios distintos" in m for m in motivos)
+
+
+def test_comparables_con_resultados_a_mano_mira_los_extremos_de_la_ruta():
+    ok, motivos = comparables(
+        [resultado_busqueda("BFS", ["A", "B"], 1.0), resultado_busqueda("UCS", ["X", "B"], 1.0)]
+    )
+    assert not ok and any("inicios distintos" in m for m in motivos)
+    ok, motivos = comparables(
+        [resultado_busqueda("BFS", ["A", "B"], 1.0), resultado_busqueda("UCS", ["A", "C"], 1.0)]
+    )
+    assert not ok and any("objetivos distintos" in m for m in motivos)
+    assert comparables([encontrado("BFS", 1.0), sin_ruta("UCS")]) == (True, [])  # sin ruta: no opina
+
+
+def test_comparables_rechaza_mezclar_tiempo_medido_y_sin_medir():
+    medido = resultado_busqueda("BFS", ["A", "B"], 1.0, tiempo_s=0.002)
+    sin_medir = resultado_busqueda("UCS", ["A", "B"], 1.0)
+    ok, motivos = comparables([medido, sin_medir])
+    assert not ok and any("tiempo" in m for m in motivos)
+
+
+def test_comparables_rechaza_un_algoritmo_repetido_y_la_lista_vacia():
+    ok, motivos = comparables([encontrado("BFS", 1.0), encontrado("BFS", 1.0)])
+    assert not ok and any("BFS" in m and "más de una vez" in m for m in motivos)
+    assert comparables([]) == (False, ["No hay resultados que comparar."])
+
+
+# ---------------------------------------------------------------------------
+# registro_de_condiciones
+# ---------------------------------------------------------------------------
+
+def condiciones_de(problema, **kwargs):
+    """``{nombre: Condicion}`` del registro de un problema."""
+    registro = registro_de_condiciones(problema, **kwargs)
+    assert all(isinstance(condicion, Condicion) for condicion in registro)
+    nombres = [condicion.nombre for condicion in registro]
+    assert len(nombres) == len(set(nombres))  # una condición por nombre
+    return {condicion.nombre: condicion for condicion in registro}
+
+
+def test_registro_de_condiciones_costo_unitario_asumido():
+    sin_costos = cargar_ejemplo("grafo_lista.json").problema
+    condiciones = condiciones_de(sin_costos, inicio="A", objetivo="H")
+    assert "costo unitario asumido" in condiciones["Costos"].valor
+    assert "cada arista cuesta 1" in condiciones["Costos"].valor
+    con_costos = condiciones_de(cargar_ejemplo("grafo_costos.json").problema, inicio="A", objetivo="H")
+    assert con_costos["Costos"].valor.startswith("los del archivo")
+    assert "unitario" not in con_costos["Costos"].valor
+
+
+def test_registro_de_condiciones_de_un_grafo():
+    extendido = cargar_ejemplo(EXTENDIDO).problema
+    condiciones = condiciones_de(extendido, inicio="A", objetivo="H")
+    assert condiciones["Inicio"].valor == "A" and condiciones["Objetivo"].valor == "H"
+    assert condiciones["Dirección"].valor == "no dirigido"
+    assert "h(n) declarada para el objetivo H" in condiciones["Heurística"].valor
+    assert [c.nombre for c in condiciones.values()][:2] == ["Inicio", "Objetivo"]
+    # Lo que todos los algoritmos comparten y lo que solo usan algunos.
+    assert all(
+        condiciones[nombre].compartida
+        for nombre in ("Inicio", "Objetivo", "Dirección", "Costos", "Repeticiones de tiempo",
+                       "Medición de tiempo", "Medición de memoria")
+    )
+    assert not condiciones["Heurística"].compartida
+    dirigido = condiciones_de(cargar_ejemplo("arbol_dirigido.json").problema)
+    assert dirigido["Dirección"].valor == "dirigido"
+    assert dirigido["Inicio"].valor == "sin elegir" and dirigido["Objetivo"].valor == "sin elegir"
+
+
+def test_registro_de_condiciones_de_la_heuristica():
+    extendido = cargar_ejemplo(EXTENDIDO).problema
+    de_otro = condiciones_de(extendido, inicio="A", objetivo="G")["Heurística"].valor
+    assert "otro objetivo" in de_otro and "H" in de_otro  # la del archivo es hacia H
+    sin_h = condiciones_de(cargar_ejemplo("grafo_costos.json").problema, inicio="A", objetivo="H")
+    assert "no hay h(n)" in sin_h["Heurística"].valor
+    assert "Greedy y A*" in sin_h["Heurística"].valor
+
+
+def test_registro_de_condiciones_de_un_laberinto():
+    ocho = cargar_ejemplo("laberinto_8_movimientos.json").problema
+    condiciones = condiciones_de(ocho, inicio=(0, 0), objetivo=(4, 4))
+    assert condiciones["Inicio"].valor == "(0, 0)" and condiciones["Objetivo"].valor == "(4, 4)"
+    assert "8" in condiciones["Movimientos"].valor and "diagonales" in condiciones["Movimientos"].valor
+    assert condiciones["Costo del movimiento"].valor == "recto 1, diagonal 1.5"
+    assert "Chebyshev" in condiciones["Heurística"].valor
+    assert not condiciones["Heurística"].compartida
+    cuatro = condiciones_de(cargar_ejemplo("laberinto_clase.json").problema, inicio=(0, 0), objetivo=(9, 11))
+    assert cuatro["Movimientos"].valor.startswith("4")
+    assert cuatro["Costo del movimiento"].valor == "1 por movimiento"
+    assert "Manhattan" in cuatro["Heurística"].valor
+
+
+def test_registro_de_condiciones_de_la_medicion():
+    problema = cargar_ejemplo(EXTENDIDO).problema
+    por_defecto = condiciones_de(problema)
+    assert por_defecto["Repeticiones de tiempo"].valor == "hasta 20 corridas por algoritmo, con un límite de 2 s"
+    propio = condiciones_de(problema, repeticiones=5, presupuesto_s=1.5)
+    assert propio["Repeticiones de tiempo"].valor == "hasta 5 corridas por algoritmo, con un límite de 1.5 s"
+    assert "mediana" in propio["Medición de tiempo"].valor
+    assert "perf_counter" in propio["Medición de tiempo"].valor
+    memoria = propio["Medición de memoria"].valor
+    assert "tracemalloc" in memoria and "KiB" in memoria and "complementaria" in memoria
+
+
+def test_registro_de_condiciones_de_una_optimizacion():
+    problema = cargar_ejemplo("optimizacion_funcion.json").problema
+    condiciones = condiciones_de(problema, semillas=[42, 43, 44])
+    assert condiciones["Se busca"].valor == "maximizar"
+    assert condiciones["Población"].valor == "60"
+    assert condiciones["Generaciones"].valor == "120"
+    assert condiciones["Prob. de cruce"].valor == "0.8"
+    assert condiciones["Prob. de mutación"].valor == "0.1"
+    assert condiciones["Elitismo"].valor == "2"
+    assert condiciones["Semillas"].valor == "42, 43, 44"
+    assert "x + y <= 4" in condiciones["Restricciones"].valor
+    assert all(condicion.compartida for condicion in condiciones.values())
+    # Sin semillas dadas, la del archivo.
+    assert condiciones_de(problema)["Semillas"].valor == "42"
+    # Los parámetros se leen del problema, no de valores fijos.
+    distinto = dataclasses.replace(problema, parametros=ParametrosGA(poblacion=10, generaciones=5))
+    assert condiciones_de(distinto)["Población"].valor == "10"
+    # Una optimización no tiene tiempos por repetición ni heurística.
+    assert "Heurística" not in condiciones and "Repeticiones de tiempo" not in condiciones
+
+
+def test_registro_de_condiciones_de_un_paisaje():
+    problema = cargar_ejemplo("optimizacion_paisaje.json").problema
+    condiciones = condiciones_de(problema)
+    assert condiciones["Se busca"].valor == "maximizar"
+    assert "11 estados" in condiciones["Dominio"].valor
+    assert condiciones["Semillas"].valor == str(problema.parametros.semilla)
+
+
+def test_registro_de_condiciones_rechaza_lo_que_no_es_un_problema():
+    with pytest.raises(TypeError, match="str"):
+        registro_de_condiciones("no es un problema")
+
+
+# ---------------------------------------------------------------------------
+# conclusion_automatica
+# ---------------------------------------------------------------------------
+
+def llego(algoritmo, costo, pasos=2, expansiones=1):
+    """Una búsqueda de ``I`` a ``F`` con ``pasos`` aristas: todas parten y llegan al mismo lugar."""
+    ruta = ["I", *(f"M{i}" for i in range(pasos - 1)), "F"] if pasos else ["I"]
+    return resultado_busqueda(algoritmo, ruta, costo, expansiones=expansiones)
+
+
+POND = {"ponderado": True, "costos_no_negativos": True, "heuristica_admisible": None}
+SIN_COSTOS = {"ponderado": False, "costos_no_negativos": True, "heuristica_admisible": None}
+
+
+def concluir(resultados, criterio="costo", *, experimento=None, condiciones=(), hechos=None):
+    return conclusion_automatica(
+        resultados, criterio, experimento=experimento, condiciones=list(condiciones), hechos=hechos
+    )
+
+
+def test_conclusion_tiene_las_cinco_partes_en_orden(extendido):
+    inferencia = inferencia_extendida()
+    problema = cargar_ejemplo(EXTENDIDO).problema
+    conclusion = conclusion_automatica(
+        extendido,
+        "costo",
+        experimento=proponer_experimento(inferencia, "H"),
+        condiciones=registro_de_condiciones(problema, inicio="A", objetivo="H"),
+        hechos=inferencia.hechos,
+    )
+    assert [campo.name for campo in dataclasses.fields(ConclusionAutomatica)] == [
+        "criterio", "resultados", "favorecido", "justificacion", "limitaciones"
+    ]
+    for campo in dataclasses.fields(ConclusionAutomatica):
+        valor = getattr(conclusion, campo.name)
+        assert isinstance(valor, str) and valor.strip(), campo.name
+    texto = conclusion.como_texto()
+    encabezados = ["Criterio:", "Resultados:", "Favorecido:", "Justificación:", "Limitaciones:"]
+    posiciones = [texto.index(encabezado) for encabezado in encabezados]
+    assert posiciones == sorted(posiciones) and len(set(posiciones)) == 5
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        conclusion.criterio = "otro"
+
+
+def test_conclusion_de_un_ganador_unico_por_costo():
+    resultados = [llego("BFS", 14.0, pasos=2), llego("UCS", 9.0, pasos=3)]
+    conclusion = concluir(resultados, "costo", hechos=POND)
+    assert conclusion.favorecido == "UCS"
+    assert "BFS: 14" in conclusion.resultados and "UCS: 9" in conclusion.resultados
+    assert "UCS: ruta óptima demostrada en costo" in conclusion.justificacion
+    assert "garantiza el menor costo" in conclusion.justificacion
+
+
+def test_conclusion_reconoce_empate():
+    resultados = [llego("BFS", 4.0, pasos=4), llego("UCS", 4.0, pasos=4)]
+    conclusion = concluir(resultados, "costo", hechos=SIN_COSTOS)
+    assert "sin ganador único" in conclusion.favorecido.lower()
+    assert "BFS" in conclusion.favorecido and "UCS" in conclusion.favorecido
+    # Con costo uniforme los dos están demostrados.
+    assert "BFS: ruta óptima demostrada en costo" in conclusion.justificacion
+    assert "UCS: ruta óptima demostrada en costo" in conclusion.justificacion
+
+
+def test_empate_entre_ruta_demostrada_y_ruta_valida_los_distingue(extendido):
+    # En grafo_extendido UCS, Greedy y A* llegan a 9, pero solo UCS lo garantiza.
+    inferencia = inferencia_extendida()
+    conclusion = concluir(extendido, "costo", hechos={**inferencia.hechos, "heuristica_admisible": None})
+    assert "sin ganador único" in conclusion.favorecido.lower()
+    for nombre in ("UCS", "Greedy", "A*"):
+        assert nombre in conclusion.favorecido
+    assert "UCS: ruta óptima demostrada en costo" in conclusion.justificacion
+    assert "Greedy: ruta válida, sin garantía de ser óptima" in conclusion.justificacion
+    assert "A*: ruta válida, sin garantía de ser óptima" in conclusion.justificacion
+    assert "BFS" not in conclusion.favorecido  # costó 14
+
+
+def test_a_estrella_con_h_inadmisible_no_se_declara_optimo():
+    resultados = [llego("A*", 12.0), llego("Greedy", 15.0)]
+    hechos = {**POND, "heuristica_admisible": False}
+    conclusion = concluir(resultados, "costo", hechos=hechos)
+    assert conclusion.favorecido == "A*"
+    assert "óptima demostrada" not in conclusion.justificacion
+    assert "A*: ruta válida, sin garantía de ser óptima" in conclusion.justificacion
+    assert "no es admisible" in conclusion.justificacion
+    # Sin verificar la admisibilidad, tampoco.
+    sin_verificar = concluir(resultados, "costo", hechos=POND)
+    assert "óptima demostrada" not in sin_verificar.justificacion
+    assert "no se verificó" in sin_verificar.justificacion
+    # Con h admisible sí está demostrada.
+    admisible = concluir(resultados, "costo", hechos={**POND, "heuristica_admisible": True})
+    assert "A*: ruta óptima demostrada en costo" in admisible.justificacion
+    # Sin hechos (se ignora todo) A* nunca se da por óptimo.
+    assert "óptima demostrada" not in concluir(resultados, "costo").justificacion
+
+
+def test_una_garantia_que_otro_resultado_contradice_se_dice():
+    resultados = [llego("UCS", 9.0), llego("A*", 12.0)]
+    conclusion = concluir(resultados, "costo", hechos={**POND, "heuristica_admisible": True})
+    assert conclusion.favorecido == "UCS"
+    assert "contradice" in conclusion.limitaciones
+    assert "A*" in conclusion.limitaciones
+
+
+def test_con_costos_negativos_ucs_no_se_declara_optimo():
+    resultados = [llego("UCS", 3.0), llego("BFS", 5.0)]
+    conclusion = concluir(resultados, "costo", hechos={**POND, "costos_no_negativos": False})
+    assert conclusion.favorecido == "UCS"
+    assert "óptima demostrada" not in conclusion.justificacion
+    assert "costos negativos" in conclusion.justificacion
+
+
+def test_no_confunde_menos_pasos_con_menor_costo():
+    resultados = [llego("BFS", 14.0, pasos=2), llego("UCS", 9.0, pasos=3)]
+    por_pasos = concluir(resultados, "pasos", hechos=POND)
+    assert por_pasos.favorecido == "BFS"
+    assert "BFS: ruta óptima demostrada en pasos" in por_pasos.justificacion
+    textos = por_pasos.justificacion + por_pasos.limitaciones
+    assert "óptima demostrada en costo" not in textos
+    # El favorecido por pasos no es el de menor costo, y la conclusión lo advierte.
+    assert "menos pasos no es menor costo" in por_pasos.limitaciones.lower()
+    assert "14" in por_pasos.limitaciones and "9" in por_pasos.limitaciones
+    assert "UCS" in por_pasos.limitaciones
+    por_costo = concluir(resultados, "costo", hechos=POND)
+    assert por_costo.favorecido == "UCS"
+    # Con costos distintos BFS no minimiza el costo: ni siquiera cuando sale el más barato.
+    barato = concluir([llego("BFS", 9.0, pasos=2), llego("DFS", 14.0, pasos=4)], "costo", hechos=POND)
+    assert barato.favorecido == "BFS" and "óptima demostrada" not in barato.justificacion
+    assert "BFS: ruta válida, sin garantía de ser óptima" in barato.justificacion
+    assert "minimiza pasos, no costo" in barato.justificacion
+
+
+def test_dfs_y_greedy_nunca_se_dan_por_optimos():
+    for nombre in ("DFS", "Greedy"):
+        for criterio in ("costo", "pasos"):
+            conclusion = concluir([llego(nombre, 1.0, pasos=1)], criterio, hechos=SIN_COSTOS)
+            assert "óptima demostrada" not in conclusion.justificacion, (nombre, criterio)
+            assert f"{nombre}: ruta válida, sin garantía" in conclusion.justificacion
+
+
+def test_con_costo_uniforme_ucs_y_a_estrella_tambien_minimizan_pasos():
+    resultados = [llego("UCS", 3.0, pasos=3), llego("DFS", 5.0, pasos=5)]
+    uniforme = concluir(resultados, "pasos", hechos=SIN_COSTOS)
+    assert uniforme.favorecido == "UCS"
+    assert "UCS: ruta óptima demostrada en pasos" in uniforme.justificacion
+    ponderado = concluir(resultados, "pasos", hechos=POND)
+    assert ponderado.favorecido == "UCS"
+    assert "UCS: ruta válida, sin garantía de ser óptima" in ponderado.justificacion
+
+
+def test_conclusion_por_expansiones_mide_esfuerzo_no_calidad():
+    resultados = [llego("BFS", 14.0, expansiones=8), llego("Greedy", 9.0, expansiones=4)]
+    conclusion = concluir(resultados, "expansiones", hechos=POND)
+    assert conclusion.favorecido == "Greedy"
+    assert "BFS: 8" in conclusion.resultados and "Greedy: 4" in conclusion.resultados
+    assert "no mide la calidad de la ruta" in conclusion.justificacion
+    assert "Greedy: ruta válida, sin garantía de ser óptima" in conclusion.justificacion
+
+
+def test_conclusion_por_tiempo():
+    def con_tiempo(nombre, segundos):
+        return resultado_busqueda(nombre, ["A", "B"], 1.0, tiempo_s=segundos)
+
+    claro = concluir([con_tiempo("BFS", 0.003), con_tiempo("DFS", 0.001)], "tiempo", hechos=POND)
+    assert claro.favorecido == "DFS"
+    assert "BFS: 3 ms" in claro.resultados and "DFS: 1 ms" in claro.resultados
+    assert "mediana" in claro.limitaciones
+    # Una diferencia de menos del 5 % es ruido de la medición: empate.
+    ruido = concluir([con_tiempo("BFS", 0.00100), con_tiempo("DFS", 0.00103)], "tiempo", hechos=POND)
+    assert "sin ganador único" in ruido.favorecido.lower()
+    # Lo que no se midió no compite, y se dice.
+    sin_medir = concluir(
+        [con_tiempo("BFS", 0.002), resultado_busqueda("DFS", ["A", "B"], 1.0)], "tiempo", hechos=POND
+    )
+    assert sin_medir.favorecido == "BFS"
+    assert "DFS" in sin_medir.limitaciones and "sin tiempo medido" in sin_medir.limitaciones
+    # Quien no encontró ruta no gana por rápido.
+    rapido = resultado_busqueda("UCS", None, None, tiempo_s=0.0001)
+    assert concluir([con_tiempo("BFS", 0.002), rapido], "tiempo", hechos=POND).favorecido == "BFS"
+
+
+def test_un_solo_algoritmo_con_ruta_es_el_favorecido_por_ser_el_unico():
+    conclusion = concluir([llego("BFS", 4.0), sin_ruta("UCS")], "costo", hechos=POND)
+    assert conclusion.favorecido == "BFS"
+    assert "único que encontró ruta" in conclusion.justificacion
+    assert "UCS no encontró ruta" in conclusion.resultados
+
+
+def test_un_solo_resultado_no_se_compara_con_nadie():
+    conclusion = concluir([llego("BFS", 4.0)], "costo", hechos=POND)
+    assert conclusion.favorecido.startswith("Sin comparación")
+    assert "BFS" in conclusion.favorecido
+
+
+def test_si_nadie_encontro_ruta_no_hay_favorecido():
+    agotaron = concluir([sin_ruta("BFS"), sin_ruta("UCS")], "costo", hechos=POND)
+    assert agotaron.favorecido.startswith("Ninguno")
+    assert "no existe ruta" in agotaron.justificacion
+    sin_agotar = concluir([sin_ruta("BFS", notas=()), sin_ruta("UCS", notas=())], "costo", hechos=POND)
+    assert sin_agotar.favorecido.startswith("Ninguno")
+    assert "no existe ruta" not in sin_agotar.justificacion
+    assert "no prueba" in sin_agotar.justificacion
+    for conclusion in (agotaron, sin_agotar):
+        assert all(getattr(conclusion, c.name).strip() for c in dataclasses.fields(conclusion))
+
+
+def test_resultados_no_comparables_no_dan_favorecido():
+    resultados = [
+        resultado_busqueda("BFS", ["A", "B"], 1.0),
+        resultado_busqueda("UCS", ["X", "B"], 1.0),
+    ]
+    conclusion = concluir(resultados, "costo", hechos=POND)
+    assert conclusion.favorecido.startswith("Ninguno")
+    assert "inicios distintos" in conclusion.justificacion
+    assert all(getattr(conclusion, c.name).strip() for c in dataclasses.fields(conclusion))
+
+
+def test_un_criterio_desconocido_lanza():
+    with pytest.raises(ValueError, match="criterio") as error:
+        concluir([llego("BFS", 1.0)], "belleza")
+    assert "pasos, costo, expansiones, tiempo" in str(error.value)
+
+
+def test_la_conclusion_dice_que_experimento_se_cumplio_y_que_falto():
+    inferencia = inferencia_extendida()
+    experimento = proponer_experimento(inferencia, "H")  # E3: A* contra UCS y Greedy
+    assert experimento.id == "E3"
+    # Con los tres algoritmos del experimento, A* queda entre los favorecidos por costo.
+    resultados = ejecutar_comparativa(
+        espacio_de_ejemplo(EXTENDIDO), "A", "H", ["UCS", "Greedy", "A*"], 3
+    )
+    completo = concluir(resultados, "costo", experimento=experimento, hechos=inferencia.hechos)
+    assert "E3" in completo.limitaciones
+    assert "A* quedó entre los favorecidos" in completo.limitaciones
+    assert "faltan" not in completo.limitaciones
+    # Si el principal no gana, también se dice.
+    por_expansiones = concluir(
+        [llego("A*", 9.0, expansiones=6), llego("UCS", 9.0, expansiones=8),
+         llego("Greedy", 12.0, expansiones=3)],
+        "expansiones", experimento=experimento, hechos=inferencia.hechos,
+    )
+    assert "A* no quedó entre los favorecidos" in por_expansiones.limitaciones
+    # Con menos algoritmos de los que pedía el experimento, se avisa cuáles faltan.
+    parcial = concluir(
+        [llego("BFS", 14.0), llego("DFS", 14.0)], "costo", experimento=experimento, hechos=POND
+    )
+    assert "faltan A*, UCS y Greedy" in parcial.limitaciones
+
+
+def test_la_conclusion_nombra_las_condiciones_que_no_son_de_todos():
+    condiciones = [
+        Condicion("Inicio", "A", True),
+        Condicion("Heurística", "h(n) declarada para el objetivo H", False),
+    ]
+    conclusion = concluir([llego("BFS", 4.0), llego("UCS", 4.0)], condiciones=condiciones, hechos=POND)
+    assert "no son iguales para todos" in conclusion.limitaciones
+    assert "Heurística: h(n) declarada para el objetivo H" in conclusion.limitaciones
+    assert "Inicio" not in conclusion.limitaciones  # la compartida no es una limitación
+    sin_distintas = concluir([llego("BFS", 4.0), llego("UCS", 4.0)], condiciones=condiciones[:1], hechos=POND)
+    assert "no son iguales para todos" not in sin_distintas.limitaciones
+    # Siempre queda dicho que es una sola instancia.
+    assert "una sola instancia" in sin_distintas.limitaciones
+
+
+def test_la_conclusion_es_determinista_y_no_modifica_sus_entradas(extendido):
+    inferencia = inferencia_extendida()
+    copia = copy.deepcopy(extendido)
+    hechos = dict(inferencia.hechos)
+    condiciones = registro_de_condiciones(cargar_ejemplo(EXTENDIDO).problema, inicio="A", objetivo="H")
+    primera = concluir(extendido, "costo", hechos=inferencia.hechos, condiciones=condiciones)
+    segunda = concluir(extendido, "costo", hechos=inferencia.hechos, condiciones=condiciones)
+    assert primera == segunda
+    assert extendido == copia and inferencia.hechos == hechos
+
+
+@pytest.mark.parametrize("criterio", ["pasos", "costo", "expansiones", "tiempo"])
+@pytest.mark.parametrize("ejemplo", EJEMPLOS_DE_BUSQUEDA)
+def test_cada_ejemplo_tiene_su_conclusion(ejemplo, criterio):
+    problema, objetivo, resultados = comparativa_del_ejemplo(ejemplo)
+    inferencia = inferir(analizar(problema, objetivo), "menor_costo", "garantia")
+    inicio, _ = extremos_validos(problema)
+    conclusion = conclusion_automatica(
+        resultados,
+        criterio,
+        experimento=proponer_experimento(inferencia, str(objetivo)),
+        condiciones=registro_de_condiciones(problema, inicio=inicio, objetivo=objetivo),
+        hechos=inferencia.hechos,
+    )
+    assert comparables(resultados) == (True, [])
+    for campo in dataclasses.fields(conclusion):
+        valor = getattr(conclusion, campo.name)
+        assert valor.strip() and not re.search(r"\b(None|nan|inf)\b", valor, re.IGNORECASE), (campo.name, valor)
+
+
+def test_la_limitacion_agrupa_las_rutas_que_cuestan_mas_o_tienen_mas_pasos():
+    por_pasos = concluir(
+        [llego("BFS", 14.0, pasos=2), llego("DFS", 14.0, pasos=2), llego("UCS", 9.0, pasos=3)],
+        "pasos", hechos=POND,
+    )
+    assert "la ruta de BFS (14) y DFS (14) cuestan más que la de UCS (9)" in por_pasos.limitaciones
+    por_costo = concluir([llego("UCS", 9.0, pasos=3), llego("BFS", 14.0, pasos=2)], "costo", hechos=POND)
+    assert "Menor costo no es menos pasos" in por_costo.limitaciones
+    assert "la ruta de UCS (3) tiene más pasos que la de BFS (2)" in por_costo.limitaciones
+    # Si el favorecido ya es el de menos pasos y el de menor costo, no hay nada que advertir.
+    parejo = concluir([llego("UCS", 9.0, pasos=2), llego("BFS", 14.0, pasos=2)], "costo", hechos=POND)
+    assert "no es" not in parejo.limitaciones.split("Es una sola instancia")[0]
+
+
+@pytest.mark.parametrize(
+    "segundos, esperado",
+    [(0.000013617, "0.0136 ms"), (0.0025, "2.5 ms"), (1.2346, "1235 ms"), (0.003, "3 ms")],
+)
+def test_el_tiempo_se_escribe_con_tres_cifras(segundos, esperado):
+    medido = resultado_busqueda("BFS", ["A", "B"], 1.0, tiempo_s=segundos)
+    otro = resultado_busqueda("DFS", ["A", "B"], 1.0, tiempo_s=segundos * 10)
+    conclusion = concluir([medido, otro], "tiempo", hechos=POND)
+    assert f"BFS: {esperado}" in conclusion.resultados

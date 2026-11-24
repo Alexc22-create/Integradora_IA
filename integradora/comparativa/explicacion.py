@@ -24,11 +24,22 @@ Lo que el texto afirma:
 
 Los números se escriben con ``formatear_numero`` (``9.0`` -> ``9``). El texto no usa marcas de
 markdown: son frases y párrafos.
+
+Además de ``explicar``, ``conclusion_automatica`` cierra una comparativa en cinco partes (el
+criterio, los resultados, el favorecido, la justificación y las limitaciones) y distingue una
+ruta **válida** (llega al objetivo) de una **óptima demostrada** (hay una garantía que lo
+prueba): UCS la tiene con costos no negativos, BFS con costo uniforme y A* solo con una
+heurística admisible; Greedy y DFS nunca.
 """
 import math
 from dataclasses import dataclass
+from typing import Sequence
 
+from integradora.busqueda import ALGORITMOS
 from integradora.busqueda.resultado import NOTA_SIN_RUTA, ResultadoBusqueda, formatear_numero
+from integradora.comparativa.tabla import Condicion, comparables
+from integradora.experto.experimentos import Experimento
+from integradora.experto.hechos import Hechos
 from integradora.experto.motor import ResultadoInferencia
 from integradora.experto.reglas import REGLAS
 
@@ -334,3 +345,355 @@ def _unir(nombres: list[str]) -> str:
     if len(nombres) < 2:
         return "".join(nombres)
     return f"{', '.join(nombres[:-1])} y {nombres[-1]}"
+
+
+# ---------------------------------------------------------------------------
+# La conclusión automática
+# ---------------------------------------------------------------------------
+
+CRITERIOS = ("pasos", "costo", "expansiones", "tiempo")
+# Dos tiempos que difieren menos de esto (en proporción del menor) son ruido de la medición.
+TOLERANCIA_DE_TIEMPO = 0.05
+
+_ETIQUETAS = {
+    "pasos": "Menos pasos (aristas de la ruta)",
+    "costo": "Menor costo de la ruta",
+    "expansiones": "Menos nodos expandidos (esfuerzo de la búsqueda)",
+    "tiempo": "Menor tiempo de ejecución (mediana de varias corridas)",
+}
+# Lo que se dice del ganador y del empate de cada criterio.
+_MENOR = {
+    "pasos": "el menor número de pasos",
+    "costo": "el menor costo",
+    "expansiones": "el menor número de expansiones",
+    "tiempo": "el menor tiempo",
+}
+_EMPATE_EN = {"pasos": "pasos", "costo": "costo", "expansiones": "expansiones", "tiempo": "tiempo"}
+_VALIDA = "ruta válida, sin garantía de ser óptima"
+
+
+@dataclass(frozen=True)
+class ConclusionAutomatica:
+    """La conclusión de una comparativa, en las cinco partes en que se lee.
+
+    ``criterio`` es lo que se compara; ``resultados``, el valor de cada algoritmo;
+    ``favorecido``, quién gana (o que no hay ganador único o ninguno); ``justificacion``, por
+    qué y si su ruta es solo válida u óptima demostrada; ``limitaciones``, lo que esta
+    comparación no permite afirmar. Todas son frases en español.
+    """
+
+    criterio: str
+    resultados: str
+    favorecido: str
+    justificacion: str
+    limitaciones: str
+
+    def como_texto(self) -> str:
+        """Las cinco partes, una por línea y con su encabezado."""
+        return "\n".join(
+            (
+                f"Criterio: {self.criterio}",
+                f"Resultados: {self.resultados}",
+                f"Favorecido: {self.favorecido}",
+                f"Justificación: {self.justificacion}",
+                f"Limitaciones: {self.limitaciones}",
+            )
+        )
+
+
+def conclusion_automatica(
+    resultados: Sequence[ResultadoBusqueda],
+    criterio: str,
+    *,
+    experimento: Experimento | None = None,
+    condiciones: Sequence[Condicion] = (),
+    hechos: Hechos | None = None,
+) -> ConclusionAutomatica:
+    """Quién gana la comparativa según ``criterio`` (``pasos``, ``costo``, ``expansiones`` o ``tiempo``).
+
+    Solo compiten los algoritmos que encontraron ruta (y, en el tiempo, los que lo tienen
+    medido): uno que falla no gana por rápido. Reconoce el empate (en el tiempo, una
+    diferencia menor al 5 % lo es) y la ausencia de ganador, y no compara resultados que
+    ``comparables`` rechaza. Que la ruta del favorecido sea óptima solo se afirma si hay una
+    garantía: ``hechos`` son los del sistema experto (``ponderado``, ``costos_no_negativos``
+    y ``heuristica_admisible``; sin ellos A* y BFS no se dan por óptimos). ``experimento``
+    añade a las limitaciones qué pedía y si se cumplió, y ``condiciones`` las que no son
+    iguales para todos los algoritmos. Lanza ``ValueError`` si ``criterio`` no es uno de los cuatro.
+    """
+    if criterio not in CRITERIOS:
+        raise ValueError(f"criterio debe ser uno de: {', '.join(CRITERIOS)}; no {criterio!r}.")
+    hechos = hechos or {}
+    etiqueta = _ETIQUETAS[criterio]
+    if not resultados:
+        return ConclusionAutomatica(
+            etiqueta, SIN_ALGORITMOS, "Ninguno: no hay resultados.",
+            "No hay resultados que comparar.", "Sin resultados no hay nada que concluir.",
+        )
+
+    sin_medir = [res for res in resultados if criterio == "tiempo" and res.encontrada and res.tiempo_s is None]
+    evaluables = [res for res in resultados if res not in sin_medir]
+    limitaciones = _limitaciones_de_medicion(criterio, sin_medir)
+    if not evaluables:
+        return ConclusionAutomatica(
+            etiqueta, _frase_de_resultados(resultados, criterio),
+            "Ninguno: ningún resultado tiene el tiempo medido.",
+            "Sin tiempo medido no se puede comparar el tiempo.",
+            " ".join([*limitaciones, _INSTANCIA]),
+        )
+
+    ok, motivos = comparables(evaluables, criterio)
+    if not ok:
+        return ConclusionAutomatica(
+            etiqueta, _frase_de_resultados(evaluables, criterio),
+            "Ninguno: los resultados no se pueden comparar.",
+            " ".join(motivos),
+            " ".join([*limitaciones, "Hay que repetir la comparativa sobre el mismo problema.", _INSTANCIA]),
+        )
+
+    candidatos = [res for res in evaluables if res.encontrada]
+    if not candidatos:
+        sin_ruta = [res for res in evaluables if not res.encontrada]
+        return ConclusionAutomatica(
+            etiqueta, _frase_de_resultados(evaluables, criterio),
+            "Ninguno: ningún algoritmo encontró ruta.",
+            _ninguno_encontro_ruta(sin_ruta),
+            " ".join([*limitaciones, _INSTANCIA]),
+        )
+
+    valores = {res.algoritmo: _valor(res, criterio) for res in candidatos}
+    minimo = min(valores.values())
+    ganadores = [res for res in candidatos if _empata(valores[res.algoritmo], minimo, criterio)]
+    nombres = [res.algoritmo for res in ganadores]
+
+    if len(resultados) == 1:
+        favorecido = f"Sin comparación: solo se ejecutó {nombres[0]}"
+        comparacion = "Con un solo algoritmo no hay con qué comparar."
+    elif len(ganadores) > 1:
+        favorecido = f"Sin ganador único: {_unir(nombres)} empatan ({_texto_de_valor(minimo, criterio)})"
+        comparacion = _frase_de_empate(nombres, minimo, criterio)
+    else:
+        favorecido = nombres[0]
+        comparacion = _frase_de_ganador(ganadores[0], candidatos, valores, criterio)
+
+    garantias = [
+        _garantia(res, "pasos" if criterio == "pasos" else "costo", hechos) for res in ganadores
+    ]
+    justificacion = [comparacion]
+    if criterio in ("expansiones", "tiempo"):
+        justificacion.append("Este criterio no mide la calidad de la ruta, solo el esfuerzo.")
+    justificacion.extend(
+        f"{res.algoritmo}: ruta óptima demostrada en {garantia.sobre} ({garantia.motivo})."
+        if garantia.demostrada
+        else f"{res.algoritmo}: {_VALIDA} ({garantia.motivo})."
+        for res, garantia in zip(ganadores, garantias)
+    )
+
+    limitaciones += _limitaciones_de_la_comparacion(candidatos, ganadores, criterio, hechos)
+    if experimento is not None and experimento.principal in ALGORITMOS:
+        limitaciones.append(_frase_del_experimento(experimento, resultados, nombres))
+    distintas = [c for c in condiciones if not c.compartida]
+    if distintas:
+        detalle = "; ".join(f"{c.nombre}: {c.valor}" for c in distintas)
+        limitaciones.append(f"Condiciones que no son iguales para todos los algoritmos: {detalle}.")
+    limitaciones.append(_INSTANCIA)
+    return ConclusionAutomatica(
+        etiqueta,
+        _frase_de_resultados(evaluables, criterio),
+        favorecido,
+        " ".join(justificacion),
+        " ".join(limitaciones),
+    )
+
+
+_INSTANCIA = "Es una sola instancia del problema: el resultado no se generaliza a otros."
+
+
+def _valor(res: ResultadoBusqueda, criterio: str) -> float:
+    """El valor que compite de un resultado con ruta (el tiempo, en milisegundos)."""
+    if criterio == "pasos":
+        return len(res.ruta) - 1
+    if criterio == "costo":
+        return res.costo
+    if criterio == "expansiones":
+        return res.expansiones
+    return res.tiempo_s * 1000
+
+
+def _empata(valor: float, minimo: float, criterio: str) -> bool:
+    if criterio == "tiempo":
+        return valor <= minimo * (1 + TOLERANCIA_DE_TIEMPO)
+    return _iguales(valor, minimo)
+
+
+def _texto_de_valor(valor: float, criterio: str) -> str:
+    if criterio == "tiempo":
+        return f"{_tiempo_en_ms(valor)} ms"
+    texto = formatear_numero(valor)
+    if criterio == "expansiones":
+        return _nodos(int(valor))
+    if criterio == "pasos":
+        return _pasos(int(valor))
+    return texto
+
+
+def _tiempo_en_ms(milisegundos: float) -> str:
+    """Tres cifras significativas (un tiempo medido no tiene más precisión que eso)."""
+    return f"{milisegundos:.0f}" if milisegundos >= 1000 else f"{milisegundos:.3g}"
+
+
+def _frase_de_resultados(resultados: Sequence[ResultadoBusqueda], criterio: str) -> str:
+    """El valor de cada algoritmo que compite y los que no encontraron ruta."""
+    partes = [
+        f"{res.algoritmo}: {_texto_de_valor(_valor(res, criterio), criterio)}"
+        for res in resultados
+        if res.encontrada and (criterio != "tiempo" or res.tiempo_s is not None)
+    ]
+    partes += [f"{res.algoritmo} no encontró ruta" for res in resultados if not res.encontrada]
+    return "; ".join(partes) or SIN_ALGORITMOS
+
+
+def _frase_de_ganador(
+    ganador: ResultadoBusqueda,
+    candidatos: list[ResultadoBusqueda],
+    valores: dict[str, float],
+    criterio: str,
+) -> str:
+    otros = [res for res in candidatos if res is not ganador]
+    propio = _texto_de_valor(valores[ganador.algoritmo], criterio)
+    if not otros:
+        medido = " y tiene el tiempo medido" if criterio == "tiempo" else ""
+        return f"{ganador.algoritmo} es el único que encontró ruta{medido}."
+    frente = _unir([f"{res.algoritmo} ({_texto_de_valor(valores[res.algoritmo], criterio)})" for res in otros])
+    return f"{ganador.algoritmo} tuvo {_MENOR[criterio]} ({propio}), frente a {frente}."
+
+
+def _frase_de_empate(nombres: list[str], minimo: float, criterio: str) -> str:
+    if criterio == "tiempo":
+        return (
+            f"{_unir(nombres)} empatan en tiempo: la diferencia es menor al "
+            f"{formatear_numero(TOLERANCIA_DE_TIEMPO * 100)} %, que es ruido de la medición."
+        )
+    return f"{_unir(nombres)} empatan en {_EMPATE_EN[criterio]} ({_texto_de_valor(minimo, criterio)})."
+
+
+@dataclass(frozen=True)
+class _Garantia:
+    """Si la ruta de un algoritmo es óptima demostrada y en qué (``pasos`` o ``costo``)."""
+
+    demostrada: bool
+    sobre: str
+    motivo: str
+
+
+def _costo_uniforme(hechos: Hechos) -> bool:
+    return hechos.get("costo_uniforme") is True or hechos.get("ponderado") is False
+
+
+def _garantia(res: ResultadoBusqueda, sobre: str, hechos: Hechos) -> _Garantia:
+    """La garantía del algoritmo de ``res`` sobre ``sobre`` (``pasos`` o ``costo``), según ``hechos``."""
+    nombre = res.algoritmo
+    uniforme = _costo_uniforme(hechos)
+    no_negativos = hechos.get("costos_no_negativos") is not False
+    if nombre == "BFS":
+        if sobre == "pasos":
+            return _Garantia(True, sobre, "BFS minimiza el número de pasos")
+        if uniforme:
+            return _Garantia(True, sobre, "con costo uniforme, el menor número de pasos es también el menor costo")
+        return _Garantia(False, sobre, "BFS minimiza pasos, no costo")
+    if nombre in ("UCS", "A*"):
+        return _garantia_de_costo_minimo(nombre, sobre, hechos, uniforme, no_negativos)
+    if nombre == "Greedy":
+        return _Garantia(False, sobre, "Greedy se guía solo por h(n) y no garantiza ni el menor costo ni pocos pasos")
+    if nombre == "DFS":
+        return _Garantia(False, sobre, "DFS no garantiza ni pocos pasos ni bajo costo")
+    return _Garantia(False, sobre, f"no se conoce una garantía para {nombre}")
+
+
+def _garantia_de_costo_minimo(
+    nombre: str, sobre: str, hechos: Hechos, uniforme: bool, no_negativos: bool
+) -> _Garantia:
+    """UCS y A* garantizan el menor costo (A* solo con h admisible); los pasos, con costo uniforme."""
+    if not no_negativos:
+        return _Garantia(False, sobre, f"con costos negativos {nombre} no garantiza el menor costo")
+    if nombre == "A*":
+        admisible = hechos.get("heuristica_admisible")
+        if admisible is False:
+            return _Garantia(False, sobre, "su heurística no es admisible")
+        if admisible is not True:
+            return _Garantia(False, sobre, "no se verificó que su heurística sea admisible")
+    if sobre == "costo":
+        causa = "UCS garantiza" if nombre == "UCS" else "A* con heurística admisible garantiza"
+        return _Garantia(True, sobre, f"{causa} el menor costo con costos no negativos")
+    if uniforme:
+        return _Garantia(True, sobre, "con costo uniforme, el menor costo es también el de menos pasos")
+    return _Garantia(False, sobre, f"{nombre} minimiza el costo, no los pasos")
+
+
+def _limitaciones_de_medicion(criterio: str, sin_medir: list[ResultadoBusqueda]) -> list[str]:
+    if criterio != "tiempo":
+        return []
+    frases = [
+        "El tiempo es la mediana de varias corridas en esta máquina y varía con la carga; "
+        f"una diferencia menor al {formatear_numero(TOLERANCIA_DE_TIEMPO * 100)} % se toma como empate."
+    ]
+    if sin_medir:
+        nombres = _unir([res.algoritmo for res in sin_medir])
+        verbo = "compite" if len(sin_medir) == 1 else "compiten"
+        frases.append(f"{nombres} sin tiempo medido: no {verbo} por tiempo.")
+    return frases
+
+
+def _limitaciones_de_la_comparacion(
+    candidatos: list[ResultadoBusqueda],
+    ganadores: list[ResultadoBusqueda],
+    criterio: str,
+    hechos: Hechos,
+) -> list[str]:
+    """Lo que los números dicen de otro criterio y las garantías que los resultados contradicen."""
+    frases = []
+    mejor_costo = min(res.costo for res in candidatos)
+    con_mejor_costo = next(res for res in candidatos if _iguales(res.costo, mejor_costo))
+    if criterio == "pasos":
+        caros = [res for res in ganadores if res.costo > mejor_costo and not _iguales(res.costo, mejor_costo)]
+        if caros:
+            rutas = _unir([f"{res.algoritmo} ({formatear_numero(res.costo)})" for res in caros])
+            verbo = "cuesta" if len(caros) == 1 else "cuestan"
+            frases.append(
+                f"Menos pasos no es menor costo: la ruta de {rutas} {verbo} más que la de "
+                f"{con_mejor_costo.algoritmo} ({formatear_numero(mejor_costo)})."
+            )
+    if criterio == "costo":
+        menos_pasos = min(len(res.ruta) for res in candidatos) - 1
+        con_menos_pasos = next(res for res in candidatos if len(res.ruta) - 1 == menos_pasos)
+        largos = [res for res in ganadores if len(res.ruta) - 1 > menos_pasos]
+        if largos:
+            rutas = _unir([f"{res.algoritmo} ({len(res.ruta) - 1})" for res in largos])
+            verbo = "tiene" if len(largos) == 1 else "tienen"
+            frases.append(
+                f"Menor costo no es menos pasos: la ruta de {rutas} {verbo} más pasos que la de "
+                f"{con_menos_pasos.algoritmo} ({menos_pasos})."
+            )
+    for res in candidatos:
+        garantia = _garantia(res, "costo", hechos)
+        if garantia.demostrada and res.costo > mejor_costo and not _iguales(res.costo, mejor_costo):
+            frases.append(
+                f"La garantía de {res.algoritmo} (menor costo) se contradice con el resultado: "
+                f"{con_mejor_costo.algoritmo} encontró {formatear_numero(mejor_costo)} y "
+                f"{res.algoritmo}, {formatear_numero(res.costo)}. Revisa la heurística o los costos."
+            )
+    return frases
+
+
+def _frase_del_experimento(
+    experimento: Experimento, resultados: Sequence[ResultadoBusqueda], favorecidos: list[str]
+) -> str:
+    """Qué pedía el experimento y, si estaban sus algoritmos, si el principal quedó entre los favorecidos."""
+    ejecutados = {res.algoritmo for res in resultados}
+    pedidos = [experimento.principal, *experimento.contrastes]
+    faltan = [nombre for nombre in pedidos if nombre not in ejecutados]
+    frase = f"Experimento {experimento.id} ({experimento.titulo})."
+    if faltan:
+        verbo = "falta" if len(faltan) == 1 else "faltan"
+        return f"{frase} Para compararlo {verbo} {_unir(faltan)}."
+    entre = "quedó" if experimento.principal in favorecidos else "no quedó"
+    return f"{frase} {experimento.principal} {entre} entre los favorecidos por este criterio."

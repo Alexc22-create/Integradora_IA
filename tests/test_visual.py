@@ -9,6 +9,7 @@ import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
 import networkx as nx
 import numpy as np
+import pandas as pd
 import pytest
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.collections import LineCollection, PathCollection
@@ -18,12 +19,17 @@ from matplotlib.patches import FancyArrowPatch
 from integradora.busqueda.bfs import bfs
 from integradora.busqueda.espacio import crear_espacio
 from integradora.busqueda.resultado import ResultadoBusqueda
+from integradora.comparativa.tabla import ejecutar_comparativa, tabla_comparativa
 from integradora.datos.cargador import cargar_ejemplo
 from integradora.datos.modelos import Heuristica, ProblemaGrafo, ProblemaLaberinto
 from integradora.visual import estilo
+from integradora.visual import comparativa as modulo_comparativa
 from integradora.visual import grafo as modulo_grafo
 from integradora.visual import laberinto as modulo_laberinto
+from integradora.visual.comparativa import dibujar_desempeno
 from integradora.visual.estilo import (
+    COLOR_ALGORITMO_DESCONOCIDO,
+    COLORES_ALGORITMO,
     COLOR_INICIO,
     COLOR_NODO,
     COLOR_OBJETIVO,
@@ -942,7 +948,7 @@ def test_texto_seguro_con_lo_que_no_es_texto():
 # ``Patch`` es donde la leyenda recibe su texto (``fig.legend`` solo recibe las muestras).
 _LLAMADAS_CON_TEXTO = {
     "text", "set_title", "suptitle", "annotate", "Patch", "draw_networkx_labels",
-    "draw_networkx_edge_labels",
+    "draw_networkx_edge_labels", "set_xticklabels", "set_ylabel",
 }
 
 
@@ -950,7 +956,7 @@ def test_todo_texto_que_llega_a_matplotlib_pasa_por_texto_seguro():
     """Guarda contra un ``ax.text``, título, leyenda o etiqueta nuevos que se olviden de
     ``texto_seguro``: cada llamada que crea un texto debe nombrarla entre sus argumentos."""
     encontradas, sin_proteger = [], []
-    for modulo in (modulo_grafo, modulo_laberinto, estilo):
+    for modulo in (modulo_grafo, modulo_laberinto, modulo_comparativa, estilo):
         arbol = ast.parse(Path(modulo.__file__).read_text(encoding="utf-8"))
         for nodo in ast.walk(arbol):
             if not isinstance(nodo, ast.Call):
@@ -1090,3 +1096,122 @@ def test_arbol_dirigido_pequeno_conserva_tamano_de_nodo_y_una_coleccion():
     fig = dibujar_grafo(_problema("arbol_dirigido.json"))
     assert fig.axes[0].collections[0].get_sizes()[0] == 2600
     assert sum(isinstance(c, PathCollection) for c in fig.axes[0].collections) == 1
+
+
+# ---------------------------------------------------------------------------
+# Desempeño de la comparativa: barras de costo, expansiones y tiempo
+# ---------------------------------------------------------------------------
+
+_TITULOS_DE_DESEMPENO = ["Costo", "Expansiones", "Tiempo (ms)"]
+
+
+def _tabla_de_desempeno(algoritmos=("BFS", "DFS", "UCS", "Greedy", "A*")):
+    """La tabla de la comparativa real de ``grafo_extendido.json`` (A a H)."""
+    espacio = crear_espacio(cargar_ejemplo("grafo_extendido.json").problema)
+    return tabla_comparativa(ejecutar_comparativa(espacio, "A", "H", list(algoritmos), 3))
+
+
+def _barras(eje):
+    """Las barras de un eje (``Rectangle``), de izquierda a derecha."""
+    return sorted(eje.patches, key=lambda barra: barra.get_x())
+
+
+def _etiquetas_de_x(eje):
+    return [t.get_text() for t in eje.get_xticklabels()]
+
+
+def test_dibujar_desempeno_devuelve_figura():
+    tabla = _tabla_de_desempeno()
+    fig = dibujar_desempeno(tabla)
+    assert isinstance(fig, Figure)
+    assert [eje.get_title() for eje in fig.axes] == _TITULOS_DE_DESEMPENO
+    for eje, columna in zip(fig.axes, _TITULOS_DE_DESEMPENO):
+        barras = _barras(eje)
+        assert [b.get_height() for b in barras] == pytest.approx(tabla[columna].tolist())
+        assert _etiquetas_de_x(eje) == tabla["Algoritmo"].tolist()
+    # Cada barra lleva su valor escrito encima.
+    costos = {t.get_text() for t in fig.axes[0].texts}
+    assert costos == {"14", "9"}
+    fig.savefig(io.BytesIO(), format="png")  # se puede dibujar sin avisos ni errores
+
+
+def test_dibujar_desempeno_no_usa_pyplot_ni_deja_figuras_abiertas():
+    antes = plt.get_fignums()
+    dibujar_desempeno(_tabla_de_desempeno())
+    assert plt.get_fignums() == antes
+
+
+def test_dibujar_desempeno_un_algoritmo_tiene_el_mismo_color_en_las_tres_graficas():
+    fig = dibujar_desempeno(_tabla_de_desempeno())
+    nombres = ["BFS", "DFS", "UCS", "Greedy", "A*"]
+    esperados = [mcolors.to_rgba(COLORES_ALGORITMO[nombre]) for nombre in nombres]
+    for eje in fig.axes:
+        assert [b.get_facecolor() for b in _barras(eje)] == esperados
+    assert len(set(esperados)) == 5  # distintos entre sí
+
+
+def test_dibujar_desempeno_un_algoritmo_desconocido_va_en_gris():
+    tabla = _tabla_de_desempeno(["BFS"]).assign(Algoritmo="Mi algoritmo")
+    fig = dibujar_desempeno(tabla)
+    assert _barras(fig.axes[0])[0].get_facecolor() == mcolors.to_rgba(COLOR_ALGORITMO_DESCONOCIDO)
+
+
+def test_dibujar_desempeno_sin_ruta_no_dibuja_la_barra_del_costo_y_lo_dice():
+    tabla = _tabla_de_desempeno(["BFS", "UCS"])
+    tabla.loc[1, ["Costo", "Pasos"]] = [float("nan"), pd.NA]
+    tabla.loc[1, "¿Encontró ruta?"] = "No"
+    fig = dibujar_desempeno(tabla)
+    costo, expansiones, tiempo = fig.axes
+    assert len(_barras(costo)) == 1 and len(_barras(expansiones)) == 2 and len(_barras(tiempo)) == 2
+    assert {t.get_text() for t in costo.texts} == {"14", "sin ruta"}
+    assert _etiquetas_de_x(costo) == ["BFS", "UCS"]  # el algoritmo sigue en el eje
+    fig.savefig(io.BytesIO(), format="png")
+
+
+def test_dibujar_desempeno_sin_tiempo_medido_lo_dice():
+    tabla = _tabla_de_desempeno(["BFS", "DFS"])
+    tabla["Tiempo (ms)"] = float("nan")
+    fig = dibujar_desempeno(tabla)
+    assert _barras(fig.axes[2]) == []
+    assert [t.get_text() for t in fig.axes[2].texts] == ["sin medir", "sin medir"]
+    fig.savefig(io.BytesIO(), format="png")
+
+
+def test_dibujar_desempeno_con_todo_en_cero_no_avisa():
+    tabla = _tabla_de_desempeno(["BFS", "DFS"])
+    tabla["Costo"] = 0.0
+    fig = dibujar_desempeno(tabla)
+    bajo, alto = fig.axes[0].get_ylim()
+    assert bajo == 0 and alto > 0  # un eje de altura cero no se dibuja bien
+    fig.savefig(io.BytesIO(), format="png")
+
+
+def test_dibujar_desempeno_sin_filas_dice_que_no_hay_nada_que_dibujar():
+    vacia = tabla_comparativa([])
+    fig = dibujar_desempeno(vacia)
+    assert isinstance(fig, Figure)
+    assert [t.get_text() for t in fig.axes[0].texts] == ["No hay resultados que dibujar."]
+    fig.savefig(io.BytesIO(), format="png")
+
+
+def test_dibujar_desempeno_pide_las_columnas_que_faltan():
+    tabla = _tabla_de_desempeno().drop(columns=["Costo", "Tiempo (ms)"])
+    with pytest.raises(ValueError, match="Costo, Tiempo \\(ms\\)"):
+        dibujar_desempeno(tabla)
+
+
+@pytest.mark.parametrize("nombre", ["Mi$alg$", "$\\foo$", "a_b^c"])
+def test_dibujar_desempeno_nombre_con_caracteres_de_matplotlib(nombre):
+    tabla = _tabla_de_desempeno(["BFS"]).assign(Algoritmo=nombre)
+    fig = dibujar_desempeno(tabla)
+    assert _etiquetas_de_x(fig.axes[0]) == [estilo.texto_seguro(nombre)]
+    fig.savefig(io.BytesIO(), format="png")  # un "$\\foo$" sin proteger lanzaría ValueError
+
+
+def test_dibujar_desempeno_con_muchos_algoritmos_gira_las_etiquetas():
+    base = _tabla_de_desempeno(["BFS"])
+    tabla = pd.concat([base.assign(Algoritmo=f"Algoritmo {i}") for i in range(9)], ignore_index=True)
+    fig = dibujar_desempeno(tabla)
+    assert all(len(_barras(eje)) == 9 for eje in fig.axes)
+    assert fig.axes[0].get_xticklabels()[0].get_rotation() == 45
+    fig.savefig(io.BytesIO(), format="png")
