@@ -11,6 +11,7 @@ from integradora.datos.cargador import (
 )
 from integradora.datos.modelos import (
     Heuristica,
+    ProblemaPaisaje,
     ProblemaGrafo,
     ProblemaLaberinto,
     ProblemaOptimizacion,
@@ -140,11 +141,15 @@ def test_nodos_numericos_se_normalizan():
     assert list(resultado.problema.adyacencia["1"]) == ["2", "3"]
 
 
-def test_vecino_inexistente_se_crea_como_nodo_sin_salidas():
-    resultado = cargar_texto('{"A":["Z"]}')
-    assert resultado.ok
-    assert resultado.problema.adyacencia == {"A": {"Z": 1.0}, "Z": {}}
-    assert len(_advertencias(resultado)) == 1
+def test_vecino_inexistente_es_error():
+    # Manual §5: se rechazan las referencias a nodos inexistentes.
+    resultado = cargar_texto('{"A":["B","Z"],"B":["A"]}')
+    assert resultado.ok is False and resultado.problema is None
+    errores = _errores(resultado)
+    assert len(errores) == 1
+    assert '"Z"' in errores[0].mensaje
+    assert '"Z": []' in errores[0].sugerencia  # dice qué línea agregar
+    assert _sin_error_inesperado(resultado)
 
 
 def test_nodo_llamado_laberinto_o_grafo():
@@ -373,3 +378,198 @@ def test_cargar_ejemplo_inexistente(nombre):
     resultado = cargar_ejemplo(nombre)
     assert resultado.ok is False
     assert len(_errores(resultado)) == 1
+
+
+# ---------------------------------------------------------------------------
+# Formatos del manual del profesor (§4.4 y §4.5)
+# ---------------------------------------------------------------------------
+
+MANUAL_4_4 = (
+    '{"tipo": "grafo", "dirigido": false,'
+    ' "grafo": {"A": {"B": 2, "C": 4}, "B": {"A": 2, "C": 1}, "C": {"A": 4, "B": 1}},'
+    ' "objetivo_heuristica": "C", "heuristica": {"A": 3, "B": 1, "C": 0}}'
+)
+MANUAL_4_5 = (
+    '{"tipo": "optimizacion", "problema": "paisaje_discreto",'
+    ' "dominio": {"min": 0, "max": 10, "paso": 1},'
+    ' "valores_objetivo": [1, 3, 7, 9, 6, 4, 5, 8, 12, 10, 7]}'
+)
+
+
+def _paisaje(dominio='{"min": 0, "max": 10, "paso": 1}', valores="[1, 3, 7, 9, 6, 4, 5, 8, 12, 10, 7]", extra=""):
+    return (
+        '{"tipo": "optimizacion", "problema": "paisaje_discreto", '
+        f'"dominio": {dominio}, "valores_objetivo": {valores}{extra}}}'
+    )
+
+
+def test_heuristica_formato_manual():
+    resultado = cargar_texto(MANUAL_4_4)
+    problema = resultado.problema
+    assert resultado.ok and resultado.incidencias == []
+    assert problema.heuristica == Heuristica("C", {"A": 3.0, "B": 1.0, "C": 0.0})
+    assert problema.dirigido is False
+    assert problema.direccion_declarada is True
+    assert problema.ponderado is True
+
+
+def test_heuristica_anidada_sigue_valida_y_no_declara_direccion_si_falta():
+    resultado = cargar_ejemplo("grafo_extendido.json")
+    assert resultado.problema.heuristica.objetivo == "H"
+    sin_campo = cargar_texto('{"grafo": {"A": ["B"], "B": ["A"]}}')
+    assert sin_campo.problema.direccion_declarada is False
+    assert cargar_texto('{"A": ["B"], "B": ["A"]}').problema.direccion_declarada is False
+
+
+def test_heuristica_plana_usa_objetivo_como_respaldo():
+    texto = '{"grafo": {"A": {"B": 1}, "B": {}}, "objetivo": "B", "heuristica": {"A": 1, "B": 0}}'
+    assert cargar_texto(texto).problema.heuristica == Heuristica("B", {"A": 1.0, "B": 0.0})
+
+
+def test_heuristica_plana_sin_objetivo_se_ignora_con_advertencia():
+    texto = '{"grafo": {"A": {"B": 1}, "B": {}}, "heuristica": {"A": 1, "B": 0}}'
+    resultado = cargar_texto(texto)
+    assert resultado.ok and resultado.problema.heuristica is None
+    advertencias = _advertencias(resultado)
+    assert len(advertencias) == 1 and "objetivo_heuristica" in advertencias[0].mensaje
+
+
+def test_heuristica_con_objetivo_que_no_es_un_nodo_se_ignora_con_advertencia():
+    texto = MANUAL_4_4.replace('"objetivo_heuristica": "C"', '"objetivo_heuristica": "Z"')
+    resultado = cargar_texto(texto)
+    assert resultado.ok and resultado.problema.heuristica is None
+    assert any('"Z"' in a.mensaje for a in _advertencias(resultado))
+
+
+@pytest.mark.parametrize("valor", ['"x"', "null", "true", "[1]"])
+def test_heuristica_plana_con_valor_invalido_se_ignora(valor):
+    texto = MANUAL_4_4.replace('"A": 3,', f'"A": {valor},')
+    resultado = cargar_texto(texto)
+    assert resultado.ok and resultado.problema.heuristica is None
+    assert len(_advertencias(resultado)) == 1
+
+
+def test_paisaje_manual():
+    resultado = cargar_texto(MANUAL_4_5)
+    problema = resultado.problema
+    assert resultado.ok and resultado.incidencias == []
+    assert isinstance(problema, ProblemaPaisaje)
+    assert problema.estados == [float(x) for x in range(11)]
+    assert problema.valores == [1.0, 3.0, 7.0, 9.0, 6.0, 4.0, 5.0, 8.0, 12.0, 10.0, 7.0]
+    assert problema.objetivo == "max" and problema.n == 11
+    assert (problema.parametros.poblacion, problema.parametros.generaciones) == (20, 40)
+    assert detectar_formato(__import__("json").loads(MANUAL_4_5)) == "paisaje"
+
+
+def test_paisaje_ejemplo_del_repositorio():
+    assert isinstance(cargar_ejemplo("optimizacion_paisaje.json").problema, ProblemaPaisaje)
+    assert isinstance(cargar_ejemplo("heuristica_manual.json").problema, ProblemaGrafo)
+
+
+def test_paisaje_objetivo_y_parametros_opcionales():
+    resultado = cargar_texto(_paisaje(extra=', "objetivo": "MIN", "parametros": {"poblacion": 8}'))
+    assert resultado.problema.objetivo == "min"
+    assert resultado.problema.parametros.poblacion == 8
+    malo = cargar_texto(_paisaje(extra=', "objetivo": "alto"'))
+    assert malo.ok is False and malo.incidencias[0].ubicacion == "objetivo"
+
+
+def test_paisaje_sin_la_clave_problema_se_reconoce_por_su_forma():
+    texto = '{"dominio": {"min": 0, "max": 2, "paso": 1}, "valores_objetivo": [1, 2, 3]}'
+    assert isinstance(cargar_texto(texto).problema, ProblemaPaisaje)
+
+
+def test_paisaje_paso_decimal_y_dominio_negativo():
+    resultado = cargar_texto(_paisaje('{"min": 0, "max": 1, "paso": 0.25}', "[1, 2, 3, 4, 5]"))
+    assert resultado.problema.estados == [0.0, 0.25, 0.5, 0.75, 1.0]
+    negativo = cargar_texto(_paisaje('{"min": -2, "max": 0, "paso": 1}', "[1, 2, 3]"))
+    assert negativo.problema.estados == [-2.0, -1.0, 0.0]
+    # 0.1 + 0.1 + 0.1 no debe dejar un estado de más ni de menos
+    decimal = cargar_texto(_paisaje('{"min": 0, "max": 0.3, "paso": 0.1}', "[1, 2, 3, 4]"))
+    assert decimal.ok and decimal.problema.n == 4
+
+
+def test_paisaje_longitud_incorrecta_dice_esperado_y_encontrado():
+    resultado = cargar_texto(_paisaje(valores="[1, 3, 7, 9, 6, 4, 5, 8, 12, 10]"))
+    assert resultado.ok is False
+    error = _errores(resultado)[0]
+    assert error.ubicacion == "valores_objetivo"
+    assert "11" in error.mensaje and "10" in error.mensaje
+    assert error.sugerencia
+
+
+@pytest.mark.parametrize(
+    "dominio, ubicacion",
+    [
+        ('{"min": 0, "max": 10, "paso": 0}', "dominio.paso"),
+        ('{"min": 0, "max": 10, "paso": -1}', "dominio.paso"),
+        ('{"min": 0, "max": 10, "paso": "uno"}', "dominio.paso"),
+        ('{"min": 0, "max": 10, "paso": true}', "dominio.paso"),
+        ('{"min": 10, "max": 0, "paso": 1}', "dominio"),
+        ('{"min": 0, "max": 10}', "dominio.paso"),
+        ('{"max": 10, "paso": 1}', "dominio.min"),
+        ('{"min": 0, "paso": 1}', "dominio.max"),
+        ('{"min": "a", "max": 10, "paso": 1}', "dominio.min"),
+        ('[0, 10, 1]', "dominio"),
+        ('null', "dominio"),
+    ],
+)
+def test_paisaje_dominio_invalido(dominio, ubicacion):
+    resultado = cargar_texto(_paisaje(dominio))
+    assert resultado.ok is False and resultado.problema is None
+    assert ubicacion in [i.ubicacion for i in _errores(resultado)]
+    assert _sin_error_inesperado(resultado)
+
+
+@pytest.mark.parametrize(
+    "valores",
+    ["[]", "{}", '"mucho"', "null", '[1, 3, "x", 9, 6, 4, 5, 8, 12, 10, 7]',
+     "[1, 3, null, 9, 6, 4, 5, 8, 12, 10, 7]", "[1, 3, true, 9, 6, 4, 5, 8, 12, 10, 7]"],
+)
+def test_paisaje_valores_invalidos(valores):
+    resultado = cargar_texto(_paisaje(valores=valores))
+    assert resultado.ok is False
+    assert all(i.ubicacion.startswith("valores_objetivo") for i in _errores(resultado))
+    assert _sin_error_inesperado(resultado)
+
+
+def test_paisaje_valor_fuera_de_rango_lo_rechaza_el_lector_del_archivo():
+    resultado = cargar_texto(_paisaje(valores="[1, 3, 1e999, 9, 6, 4, 5, 8, 12, 10, 7]"))
+    assert resultado.ok is False and resultado.problema is None
+
+
+def test_paisaje_demasiados_estados_es_error_sin_construir_la_lista():
+    resultado = cargar_texto(_paisaje('{"min": 0, "max": 1e12, "paso": 1}', "[1]"))
+    assert resultado.ok is False
+    assert "100" in _errores(resultado)[0].mensaje  # menciona el máximo permitido
+    diminuto = cargar_texto(_paisaje('{"min": 0, "max": 1, "paso": 1e-300}', "[1]"))
+    assert diminuto.ok is False
+
+
+def test_paisaje_con_un_solo_estado_es_valido():
+    resultado = cargar_texto(_paisaje('{"min": 5, "max": 5, "paso": 1}', "[3]"))
+    assert resultado.ok and resultado.problema.n == 1
+
+
+def test_tipo_arbol_declarado_que_no_lo_es_explica_por_que():
+    ciclo = (
+        '{"tipo": "arbol", "dirigido": false,'
+        ' "grafo": {"A": ["B", "C"], "B": ["A", "C"], "C": ["B", "A"]}}'
+    )
+    resultado = cargar_texto(ciclo)
+    assert resultado.ok is False
+    assert "árbol" in _errores(resultado)[0].mensaje and "ciclo" in _errores(resultado)[0].mensaje
+    dos_padres = '{"tipo": "arbol", "dirigido": true, "grafo": {"A": ["C"], "B": ["C"], "C": []}}'
+    mensaje = _errores(cargar_texto(dos_padres))[0].mensaje
+    assert "C" in mensaje and "padre" in mensaje
+    separado = '{"tipo": "arbol", "dirigido": false, "grafo": {"A": ["B"], "B": ["A"], "C": []}}'
+    assert "conexo" in _errores(cargar_texto(separado))[0].mensaje
+    dos_raices = '{"tipo": "arbol", "dirigido": true, "grafo": {"A": [], "B": []}}'
+    assert "raíz" in _errores(cargar_texto(dos_raices))[0].mensaje
+
+
+def test_tipo_arbol_declarado_correcto_y_tipo_grafo_declarado():
+    arbol = cargar_texto('{"tipo": "arbol", "dirigido": true, "grafo": {"A": ["B", "C"], "B": [], "C": []}}')
+    assert arbol.ok and arbol.problema.tipo == "arbol"
+    # declarar "grafo" no obliga a nada: el tipo se sigue detectando
+    assert cargar_texto('{"tipo": "grafo", "grafo": {"A": ["B"], "B": ["A"]}}').ok

@@ -22,6 +22,7 @@ from integradora.datos.validador import (
     MAX_VARIABLES,
     _nombres_de_nodos,
     _vecinos_duplicados,
+    detectar_formato,
     validar_crudo,
     validar_problema,
     validar_seleccion,
@@ -116,11 +117,11 @@ def test_costos_negativos_se_agrupan_en_una_advertencia():
     assert "3 aristas" in advertencias[0].mensaje
 
 
-def test_vecino_inexistente_una_sola_advertencia():
+def test_vecino_inexistente_un_solo_error():
     resultado = cargar_texto('{"A":["Z"]}')
-    assert resultado.ok
-    assert resultado.problema.adyacencia["Z"] == {}
-    assert len(_advertencias(resultado)) == 1  # la del cargador, sin duplicarla
+    assert resultado.ok is False and resultado.problema is None
+    assert len(resultado.incidencias) == 1  # la del cargador, sin duplicarla
+    assert resultado.incidencias[0].severidad == "error"
 
 
 def test_bucle_y_vecino_duplicado_dan_dos_advertencias():
@@ -160,7 +161,10 @@ def test_duplicados_se_detectan_tras_normalizar_los_nombres():
 def test_validador_y_cargador_ven_los_mismos_nodos_y_duplicados():
     """El validador cuenta y detecta repetidos sobre el crudo con la misma normalización
     de nombres (entero → texto, texto tal cual) que usa el cargador al construir el grafo."""
-    texto = '{"1": [2, "2", "ñandú", 3], "2": ["1", "😀", "1"], "ñandú": [], "x y": [1]}'
+    texto = (
+        '{"1": [2, "2", "ñandú", 3], "2": ["1", "😀", "1"], "ñandú": [], "x y": [1],'
+        ' "3": [], "😀": []}'
+    )
     datos = json.loads(texto)
     resultado = cargar_texto(texto)
     assert resultado.ok
@@ -903,3 +907,22 @@ def test_fuzz_cargar_texto_nunca_lanza():
     assert resumen["optimizacion"] >= 10, resumen
     assert resumen["rechazados"] >= 100, resumen
     assert palabras >= {"bucle", "duplicado", "conexo", "negativo", "formato"}, palabras
+
+
+def test_validar_problema_paisaje():
+    from integradora.datos.modelos import ParametrosGA, ProblemaPaisaje
+
+    bueno = ProblemaPaisaje(0.0, 2.0, 1.0, [1.0, 2.0, 3.0])
+    assert validar_problema(bueno) == []
+    malo = ProblemaPaisaje(0.0, 2.0, 1.0, [1.0, 2.0, 3.0], parametros=ParametrosGA(poblacion=1))
+    assert [i.severidad for i in validar_problema(malo)] == ["error"]
+    # no coincide el número de valores con el dominio
+    incoherente = ProblemaPaisaje(0.0, 5.0, 1.0, [1.0, 2.0, 3.0])
+    assert [i.severidad for i in validar_problema(incoherente)] == ["error"]
+
+
+def test_validar_crudo_de_paisaje_no_se_confunde_con_un_grafo():
+    datos = {"tipo": "optimizacion", "problema": "paisaje_discreto",
+             "dominio": {"min": 0, "max": 1, "paso": 1}, "valores_objetivo": [1, 2]}
+    assert detectar_formato(datos) == "paisaje"
+    assert validar_crudo(datos) == []

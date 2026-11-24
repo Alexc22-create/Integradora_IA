@@ -1,0 +1,7 @@
+{
+  "tipo": "grafo",
+  "dirigido": false,
+  "grafo": {"A": {"B": 2, "C": 4}, "B": {"A": 2, "C": 1}, "C": {"A": 4, "B": 1}},
+  "objetivo_heuristica": "C",
+  "heuristica": {"A": 3, "B": 1, "C": 0}
+}

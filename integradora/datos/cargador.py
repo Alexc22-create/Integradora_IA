@@ -15,6 +15,10 @@ from pathlib import Path, PurePath
 from typing import Callable
 
 from integradora.datos.modelos import (
+    ProblemaPaisaje,
+    contar_alcanzables as _contar_alcanzables,
+    es_arbol as _es_arbol,
+    estados_esperados,
     Heuristica,
     Incidencia,
     ParametrosGA,
@@ -26,6 +30,7 @@ from integradora.datos.modelos import (
 )
 from integradora.datos.validador import (
     MAX_BYTES,
+    MAX_ESTADOS,
     Formato,  # se reexporta con detectar_formato: su ruta de importación histórica
     crear_advertencia,
     crear_error,
@@ -342,19 +347,20 @@ def _normalizar_adyacencia(
                 destinos[vecino] = numero
         adyacencia[origen] = destinos
 
-    # Un vecino sin entrada propia se crea como nodo sin salidas.
-    creados: list[str] = []
-    for destinos in list(adyacencia.values()):
+    # Una referencia a un nodo sin entrada propia es un error (manual §5).
+    faltan: dict[str, None] = {}
+    for destinos in adyacencia.values():
         for vecino in destinos:
             if vecino not in adyacencia:
-                adyacencia[vecino] = {}
-                creados.append(vecino)
-    if creados:
-        lector.advertencia(
+                faltan[vecino] = None
+    if faltan:
+        nombres = list(faltan)
+        lector.error(
             "raíz",
-            f"Los nodos {listar(creados)} aparecen como vecinos pero no tienen "
-            "entrada propia; se crearon como nodos sin salidas.",
-            "Añade una entrada para cada nodo (puede ser una lista vacía).",
+            f"Los nodos {listar(nombres)} aparecen como vecinos pero no existen como "
+            "nodo del grafo (no tienen entrada propia).",
+            f'Agrega una entrada para cada uno (por ejemplo "{nombres[0]}": []) o corrige '
+            "el nombre del vecino.",
         )
     return adyacencia
 
@@ -368,48 +374,44 @@ def _es_dirigido(adyacencia: dict[str, dict[str, float]]) -> bool:
     )
 
 
-def _contar_alcanzables(inicio: str, vecinos: dict) -> int:
-    """Nodos alcanzables desde ``inicio`` (recorrido iterativo, sin recursión)."""
-    vistos = {inicio}
-    pila = [inicio]
-    while pila:
-        actual = pila.pop()
-        for siguiente in vecinos[actual]:
-            if siguiente not in vistos:
-                vistos.add(siguiente)
-                pila.append(siguiente)
-    return len(vistos)
-
-
-def _es_arbol(adyacencia: dict[str, dict[str, float]], dirigido: bool) -> bool:
-    """Árbol: conexo con n-1 aristas, o dirigido con una sola raíz y un padre por nodo.
-
-    Los bucles no cuentan: el validador los elimina, y quitarlos no debe cambiar
-    el tipo del grafo.
-    """
+def _motivo_no_arbol(adyacencia: dict[str, dict[str, float]], dirigido: bool) -> str:
+    """Por qué un grafo declarado como árbol no lo es (texto para el mensaje de error)."""
     if dirigido:
-        padres = dict.fromkeys(adyacencia, 0)
+        padres: dict[str, list[str]] = {nodo: [] for nodo in adyacencia}
         for origen, destinos in adyacencia.items():
             for destino in destinos:
                 if destino != origen:
-                    padres[destino] += 1
-        raices = [nodo for nodo, cantidad in padres.items() if cantidad == 0]
-        if len(raices) != 1 or any(cantidad > 1 for cantidad in padres.values()):
-            return False
-        return _contar_alcanzables(raices[0], adyacencia) == len(adyacencia)
+                    padres[destino].append(origen)
+        for nodo, lista in padres.items():
+            if len(lista) > 1:
+                return (
+                    f'el nodo "{nodo}" tiene {len(lista)} padres ({listar(lista)}); '
+                    "en un árbol cada nodo tiene un solo padre"
+                )
+        raices = [nodo for nodo, lista in padres.items() if not lista]
+        if not raices:
+            return "no tiene raíz: todos los nodos tienen padre, así que hay un ciclo"
+        if len(raices) > 1:
+            return (
+                f"tiene {len(raices)} raíces ({listar(raices)}); un árbol dirigido "
+                "tiene una sola raíz"
+            )
+        return f'hay nodos que no se alcanzan desde la raíz "{raices[0]}" (hay un ciclo aparte)'
 
     vecinos: dict[str, set[str]] = {nodo: set() for nodo in adyacencia}
     aristas: set[frozenset[str]] = set()
     for origen, destinos in adyacencia.items():
         for destino in destinos:
-            if destino == origen:
-                continue
-            vecinos[origen].add(destino)
-            vecinos[destino].add(origen)
-            aristas.add(frozenset((origen, destino)))
-    if len(aristas) != len(adyacencia) - 1:
-        return False
-    return _contar_alcanzables(next(iter(adyacencia)), vecinos) == len(adyacencia)
+            if destino != origen:
+                vecinos[origen].add(destino)
+                vecinos[destino].add(origen)
+                aristas.add(frozenset((origen, destino)))
+    if adyacencia and _contar_alcanzables(next(iter(adyacencia)), vecinos) < len(adyacencia):
+        return "no es conexo: hay nodos que no se pueden alcanzar desde los demás"
+    return (
+        f"tiene un ciclo: {len(adyacencia)} nodos y {len(aristas)} aristas "
+        f"(un árbol tiene {len(adyacencia) - 1})"
+    )
 
 
 def _leer_nodo_opcional(lector: _Lector, datos: dict, campo: str) -> str | None:
@@ -424,27 +426,58 @@ def _leer_nodo_opcional(lector: _Lector, datos: dict, campo: str) -> str | None:
     return nombre
 
 
-def _leer_heuristica(lector: _Lector, crudo: object) -> Heuristica | None:
+def _leer_heuristica(lector: _Lector, datos: dict, nodos: dict) -> Heuristica | None:
+    """Lee ``heuristica`` en la forma del manual (``{nodo: h}`` + ``objetivo_heuristica``)
+    o en la anidada (``{"objetivo", "valores"}``). Una heurística inválida se ignora
+    con una advertencia: los demás algoritmos siguen disponibles."""
+    crudo = datos.get("heuristica")
     if crudo is None:
         return None
-    invalida = (
-        "La heurística debe ser un objeto con 'objetivo' (un nodo) y 'valores' "
-        "(un número por nodo); se ignora."
-    )
-    if not isinstance(crudo, dict):
-        lector.advertencia("heuristica", invalida)
+    if not isinstance(crudo, dict) or not crudo:
+        lector.advertencia(
+            "heuristica",
+            "La heurística debe ser un objeto {nodo: número} junto con "
+            "'objetivo_heuristica' (el nodo al que apunta); se ignora.",
+        )
         return None
-    objetivo = lector.nombre(crudo.get("objetivo"))
-    valores_crudos = crudo.get("valores")
-    if objetivo is None or not isinstance(valores_crudos, dict) or not valores_crudos:
-        lector.advertencia("heuristica", invalida)
+    if isinstance(crudo.get("valores"), dict):  # forma anidada
+        objetivo = lector.nombre(crudo.get("objetivo"))
+        valores_crudos = crudo["valores"]
+        base = "heuristica.valores"
+        if objetivo is None or not valores_crudos:
+            lector.advertencia(
+                "heuristica",
+                "La heurística debe tener 'objetivo' (un nodo) y 'valores' "
+                "(un número por nodo); se ignora.",
+            )
+            return None
+    else:  # forma del manual §4.4
+        declarado = datos.get("objetivo_heuristica", datos.get("objetivo"))
+        objetivo = lector.nombre(declarado) if declarado is not None else None
+        valores_crudos = crudo
+        base = "heuristica"
+        if objetivo is None:
+            lector.advertencia(
+                "heuristica",
+                "Falta 'objetivo_heuristica': no se sabe para qué objetivo valen los h(n); "
+                "se ignora la heurística.",
+                'Agrega por ejemplo "objetivo_heuristica": "C".',
+            )
+            return None
+    if objetivo not in nodos:
+        lector.advertencia(
+            "objetivo_heuristica",
+            f'El objetivo de la heurística, "{objetivo}", no es un nodo del grafo; '
+            "se ignora la heurística.",
+            "Escribe el nombre exacto de uno de los nodos del grafo.",
+        )
         return None
     valores: dict[str, float] = {}
     for nodo, valor in valores_crudos.items():
         numero = _numero(valor)
         if numero is None:
             lector.advertencia(
-                f"heuristica.valores.{nodo}",
+                f"{base}.{nodo}",
                 f'El valor heurístico del nodo "{nodo}" no es un número finito; '
                 "se ignora toda la heurística.",
             )
@@ -491,21 +524,35 @@ def _construir_grafo(
         return None
 
     dirigido = _es_dirigido(adyacencia)
+    declarada = False
     if "dirigido" in extras:
         if isinstance(extras["dirigido"], bool):
             dirigido = extras["dirigido"]  # el campo fuerza el valor calculado
+            declarada = True
         else:
             lector.advertencia(
                 "dirigido",
                 "El campo 'dirigido' debe ser true o false; se calcula a partir de las aristas.",
             )
 
+    es_arbol = _es_arbol(adyacencia, dirigido)
+    tipo_declarado = extras.get("tipo")
+    if isinstance(tipo_declarado, str) and tipo_declarado.strip().lower() == "arbol" and not es_arbol:
+        lector.error(
+            "tipo",
+            'El archivo declara "tipo": "arbol" pero el grafo no es un árbol: '
+            f"{_motivo_no_arbol(adyacencia, dirigido)}.",
+            'Corrige las aristas o declara "tipo": "grafo".',
+        )
+        return None
+
     return ProblemaGrafo(
         adyacencia=adyacencia,
         dirigido=dirigido,
         ponderado=forma == "grafo_costos",
-        tipo="arbol" if _es_arbol(adyacencia, dirigido) else "grafo",
-        heuristica=_leer_heuristica(lector, extras.get("heuristica")),
+        tipo="arbol" if es_arbol else "grafo",
+        direccion_declarada=declarada,
+        heuristica=_leer_heuristica(lector, extras, adyacencia),
         posiciones=_leer_posiciones(lector, extras.get("posiciones")),
         inicio=_leer_nodo_opcional(lector, extras, "inicio"),
         objetivo=_leer_nodo_opcional(lector, extras, "objetivo"),
@@ -695,6 +742,111 @@ def _construir_optimizacion(
     )
 
 
+def _construir_paisaje(lector: _Lector, datos: dict) -> ProblemaPaisaje | None:
+    """Paisaje discreto del manual §4.5: ``dominio`` + ``valores_objetivo`` (uno por estado)."""
+    objetivo = "max"
+    if "objetivo" in datos:
+        crudo = datos["objetivo"]
+        if isinstance(crudo, str) and crudo.strip().lower() in ("max", "min"):
+            objetivo = crudo.strip().lower()
+        else:
+            lector.error(
+                "objetivo",
+                'El campo opcional \'objetivo\' debe ser "max" o "min".',
+                'Quítalo (se maximiza por omisión) o escribe "max" o "min".',
+            )
+
+    limites: dict[str, float] = {}
+    dominio = datos.get("dominio")
+    if not isinstance(dominio, dict):
+        lector.error(
+            "dominio",
+            "Falta el campo 'dominio' o no es un objeto con 'min', 'max' y 'paso'.",
+            'Por ejemplo {"min": 0, "max": 10, "paso": 1}.',
+        )
+    else:
+        for clave in ("min", "max", "paso"):
+            numero = _numero(dominio.get(clave))
+            if numero is None:
+                lector.error(
+                    f"dominio.{clave}",
+                    f"Falta '{clave}' en el dominio o no es un número finito "
+                    f"(vale {resumir(dominio.get(clave))}).",
+                    'Por ejemplo {"min": 0, "max": 10, "paso": 1}.',
+                )
+            else:
+                limites[clave] = numero
+        if "paso" in limites and limites["paso"] <= 0:
+            lector.error(
+                "dominio.paso",
+                f"El paso del dominio debe ser mayor que cero (vale {limites['paso']:g}).",
+                "Escribe un paso positivo, por ejemplo 1.",
+            )
+        elif len(limites) == 3 and limites["min"] > limites["max"]:
+            lector.error(
+                "dominio",
+                f"El mínimo del dominio ({limites['min']:g}) es mayor que el máximo "
+                f"({limites['max']:g}).",
+                "Intercambia 'min' y 'max'.",
+            )
+
+    valores: list[float] = []
+    crudos = datos.get("valores_objetivo")
+    if not isinstance(crudos, list) or not crudos:
+        lector.error(
+            "valores_objetivo",
+            "Falta 'valores_objetivo' o no es una lista con al menos un número.",
+            "Escribe un valor por estado del dominio, por ejemplo [1, 3, 7, 9].",
+        )
+    else:
+        for posicion, crudo in enumerate(crudos):
+            numero = _numero(crudo)
+            if numero is None:
+                lector.error_perezoso(
+                    lambda posicion=posicion, crudo=crudo: (
+                        f"valores_objetivo[{posicion}]",
+                        f"El valor {resumir(crudo)} de la posición {posicion} no es un "
+                        "número finito.",
+                        "Cada valor objetivo debe ser un número.",
+                    )
+                )
+            else:
+                valores.append(numero)
+        coherente = len(limites) == 3 and limites["paso"] > 0 and limites["min"] <= limites["max"]
+        if coherente and not lector.hay_errores:
+            esperados = estados_esperados(limites["min"], limites["max"], limites["paso"])
+            if esperados > MAX_ESTADOS:
+                lector.error(
+                    "dominio",
+                    f"El dominio tiene demasiados estados (el máximo es {MAX_ESTADOS:,}).",
+                    "Aumenta el paso o reduce el rango.",
+                )
+            elif len(valores) != esperados:
+                lector.error(
+                    "valores_objetivo",
+                    f"El dominio de {limites['min']:g} a {limites['max']:g} con paso "
+                    f"{limites['paso']:g} tiene {esperados} estados, pero "
+                    f"'valores_objetivo' trae {len(valores)} valores.",
+                    "Escribe exactamente un valor por estado, o ajusta el dominio.",
+                )
+
+    parametros = (
+        _leer_parametros(lector, datos["parametros"])
+        if "parametros" in datos
+        else ParametrosGA(poblacion=20, generaciones=40)
+    )
+    if lector.hay_errores:
+        return None
+    return ProblemaPaisaje(
+        dominio_min=limites["min"],
+        dominio_max=limites["max"],
+        paso=limites["paso"],
+        valores=valores,
+        objetivo=objetivo,
+        parametros=parametros,
+    )
+
+
 def _convertir(datos: object) -> ResultadoCarga:
     """Detecta el formato de ``datos`` y los normaliza a un ``Problema*``."""
     formato = detectar_formato(datos)
@@ -708,6 +860,8 @@ def _convertir(datos: object) -> ResultadoCarga:
         problema = _construir_grafo_extendido(lector, datos)
     elif formato == "laberinto":
         problema = _construir_laberinto(lector, datos)
+    elif formato == "paisaje":
+        problema = _construir_paisaje(lector, datos)
     else:
         problema = _construir_optimizacion(lector, datos)
 

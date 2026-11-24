@@ -30,7 +30,9 @@ from integradora.datos.modelos import (
     ProblemaGrafo,
     ProblemaLaberinto,
     ProblemaOptimizacion,
+    ProblemaPaisaje,
     Variable,
+    estados_esperados,
 )
 from integradora.optimizacion.expresiones import (
     CONSTANTES_PERMITIDAS,
@@ -51,6 +53,7 @@ MAX_ARISTAS = 20_000
 MAX_VARIABLES = 10
 MAX_RESTRICCIONES = 100
 MAX_EVALUACIONES = 1_000_000
+MAX_ESTADOS = 100_000  # estados de un paisaje discreto
 
 # Claves que puede traer un laberinto (solo o en formato extendido).
 _CLAVES_LABERINTO = frozenset({"laberinto", "inicio", "objetivo", "tipo"})
@@ -232,7 +235,9 @@ def forma_grafo(datos: dict) -> Literal["grafo_lista", "grafo_costos"] | None:
     return None
 
 
-Formato = Literal["grafo_lista", "grafo_costos", "laberinto", "optimizacion", "extendido"]
+Formato = Literal[
+    "grafo_lista", "grafo_costos", "laberinto", "optimizacion", "paisaje", "extendido"
+]
 
 
 def _parece_laberinto(datos: dict) -> bool:
@@ -245,6 +250,15 @@ def _parece_laberinto(datos: dict) -> bool:
     return bool(valor) or set(datos) <= _CLAVES_LABERINTO
 
 
+def _parece_paisaje(datos: dict) -> bool:
+    """Paisaje discreto del manual §4.5: lo marca ``problema`` o lo delata su forma."""
+    if datos.get("problema") == "paisaje_discreto":
+        return True
+    if isinstance(datos.get("dominio"), dict) and isinstance(datos.get("valores_objetivo"), list):
+        return True
+    return datos.get("tipo") == "optimizacion" and "valores_objetivo" in datos
+
+
 def detectar_formato(datos: object) -> Formato | None:
     """Detecta el formato por la forma de los valores, no solo por las claves.
 
@@ -255,6 +269,8 @@ def detectar_formato(datos: object) -> Formato | None:
         return None
     if isinstance(datos.get("funcion_objetivo"), str):
         return "optimizacion"
+    if _parece_paisaje(datos):
+        return "paisaje"
     if _parece_laberinto(datos):
         return "laberinto"
     forma = forma_grafo(datos)
@@ -563,7 +579,7 @@ def validar_crudo(datos: object) -> list[Incidencia]:
     if not datos:
         return _validar_grafo_crudo(datos, "")
     formato = detectar_formato(datos)  # el mismo despacho que usa el cargador
-    if formato == "optimizacion":
+    if formato in ("optimizacion", "paisaje"):
         return []
     if formato == "laberinto":
         return _validar_laberinto_crudo(datos["laberinto"])
@@ -867,6 +883,21 @@ def _validar_optimizacion(p: ProblemaOptimizacion) -> list[Incidencia]:
     return incidencias
 
 
+def _validar_paisaje(p: ProblemaPaisaje) -> list[Incidencia]:
+    """Un paisaje ya normalizado: un valor por estado y parámetros del genético válidos."""
+    errores = _validar_parametros(p.parametros)
+    esperados = estados_esperados(p.dominio_min, p.dominio_max, p.paso)
+    if p.n != esperados:
+        errores.append(
+            crear_error(
+                "valores_objetivo",
+                f"El dominio tiene {esperados} estados pero hay {p.n} valores objetivo.",
+                "Escribe exactamente un valor por estado.",
+            )
+        )
+    return errores
+
+
 @_sin_excepciones
 def validar_problema(p: Problema) -> list[Incidencia]:
     """Valida un problema ya normalizado.
@@ -881,6 +912,8 @@ def validar_problema(p: Problema) -> list[Incidencia]:
     """
     if isinstance(p, ProblemaOptimizacion):
         return _validar_optimizacion(p)
+    if isinstance(p, ProblemaPaisaje):
+        return _validar_paisaje(p)
     if not isinstance(p, ProblemaGrafo):
         return []
     adyacencia = p.adyacencia

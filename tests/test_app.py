@@ -34,6 +34,7 @@ from integradora.datos.modelos import (
     ProblemaGrafo,
     ProblemaLaberinto,
     ProblemaOptimizacion,
+    ProblemaPaisaje,
     ResultadoCarga,
 )
 from integradora.experto.hechos import OPCIONES_META, analizar
@@ -596,7 +597,7 @@ def test_laberinto_con_inicio_en_pared_se_ve_en_la_vista_previa_y_bloquea():
 # ---------------------------------------------------------------------------
 
 def test_archivo_con_advertencias_se_muestra_y_se_puede_ejecutar():
-    carga = cargar_texto('{"A": ["B"]}')  # B aparece solo como vecino: advertencia
+    carga = cargar_texto('{"A": ["B", "B"], "B": []}')  # vecino repetido: advertencia
     assert carga.ok and any(i.severidad == "advertencia" for i in carga.incidencias)
     at = nueva_app({"aviso.json": carga})
     elegir_archivo(at, "aviso.json")
@@ -606,6 +607,16 @@ def test_archivo_con_advertencias_se_muestra_y_se_puede_ejecutar():
     assert not at.exception
     assert len(at.error) == 0
     assert "Ruta: A → B" in [exito.value for exito in at.success]
+
+
+def test_paisaje_discreto_se_describe_y_no_rompe_la_pantalla():
+    at = nueva_app()
+    elegir_archivo(at, "optimizacion_paisaje.json")
+    assert not at.exception and len(at.error) == 0
+    assert any(
+        "Paisaje discreto de 11 estados" in caption.value and "paso 1" in caption.value
+        for caption in at.caption
+    )
 
 
 def test_errores_de_carga_muestran_mensaje_y_sugerencia():
@@ -1329,7 +1340,7 @@ def test_cada_ejemplo_se_ejecuta_sin_errores(ejemplo):
     problema = cargar_ejemplo(ejemplo).problema
     at = nueva_app()
     elegir_archivo(at, ejemplo)
-    if isinstance(problema, ProblemaOptimizacion):
+    if isinstance(problema, (ProblemaOptimizacion, ProblemaPaisaje)):
         assert not at.exception
         assert len(at.error) == 0
         return

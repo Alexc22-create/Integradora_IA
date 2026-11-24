@@ -57,6 +57,7 @@ from integradora.datos.modelos import (
     ProblemaGrafo,
     ProblemaLaberinto,
     ProblemaOptimizacion,
+    ProblemaPaisaje,
     ResultadoCarga,
 )
 from integradora.datos.validador import validar_seleccion
@@ -283,6 +284,12 @@ def describir_problema(problema: Problema) -> str:
         ancho = max((len(fila) for fila in problema.matriz), default=0)
         filas = _plural(len(problema.matriz), "fila", "filas")
         return f"Laberinto de {filas} por {_plural(ancho, 'columna', 'columnas')}."
+    if isinstance(problema, ProblemaPaisaje):
+        estados = _plural(problema.n, "estado", "estados")
+        return (
+            f"Paisaje discreto de {estados} (dominio de {problema.dominio_min:g} a "
+            f"{problema.dominio_max:g}, paso {problema.paso:g})."
+        )
     meta = "maximizar" if problema.objetivo == "max" else "minimizar"
     variables = _plural(len(problema.variables), "variable", "variables")
     return f"Función a {meta}, con {variables}."
@@ -828,7 +835,7 @@ def pantalla() -> None:
     mostrar_incidencias(carga.incidencias)
     if not carga.ok:
         return
-    if isinstance(carga.problema, ProblemaOptimizacion):
+    if isinstance(carga.problema, (ProblemaOptimizacion, ProblemaPaisaje)):
         st.info(
             "Las funciones de optimización se resolverán con el algoritmo genético, "
             "que llega en una etapa posterior."

@@ -23,7 +23,9 @@ from integradora.experto.reglas import (
 )
 from tests.utiles import con_limite, objetivos_validos, problema_grafo
 
-EJEMPLOS = listar_ejemplos()
+# El paisaje discreto (manual §4.5) todavía no tiene hechos ni reglas: llegan en la Tarea 26,
+# que debe quitar este filtro.
+EJEMPLOS = [e for e in listar_ejemplos() if e != "optimizacion_paisaje.json"]
 CINCO = ["BFS", "DFS", "UCS", "Greedy", "A*"]
 RAIZ = Path(__file__).resolve().parents[1]
 
