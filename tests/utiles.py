@@ -1,4 +1,4 @@
-"""Ayudas comunes de las pruebas de los algoritmos de búsqueda."""
+"""Ayudas comunes de las pruebas de los algoritmos de búsqueda y de optimización."""
 import random
 import signal
 from contextlib import contextmanager
@@ -7,7 +7,15 @@ from typing import Literal
 from integradora.busqueda.espacio import EspacioBusqueda, Estado, crear_espacio
 from integradora.busqueda.resultado import ResultadoBusqueda
 from integradora.datos.cargador import cargar_ejemplo, listar_ejemplos
-from integradora.datos.modelos import Heuristica, Problema, ProblemaGrafo, ProblemaLaberinto
+from integradora.datos.modelos import (
+    Heuristica,
+    ParametrosGA,
+    Problema,
+    ProblemaGrafo,
+    ProblemaLaberinto,
+    ProblemaOptimizacion,
+    Variable,
+)
 
 # Texto de las notas de Greedy y A* sobre la h de los nodos que no la declaran.
 PREFIJO_SIN_H = "Sin h declarada (se trata como infinita): "
@@ -220,3 +228,25 @@ def con_limite(segundos: float):
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, anterior)
+
+
+def problema_optimizacion(
+    funcion: str,
+    variables: dict[str, tuple[float, float] | tuple[float, float, str]],
+    *,
+    objetivo: Literal["max", "min"] = "max",
+    restricciones: list[str] | None = None,
+    **parametros: int | float,
+) -> ProblemaOptimizacion:
+    """Problema de optimización a partir de ``{nombre: (min, max)}`` o ``(min, max, tipo)``.
+
+    Los ``parametros`` (``poblacion``, ``generaciones``...) sustituyen a los valores por
+    defecto de ``ParametrosGA``. No valida nada: sirve para construir casos degenerados.
+    """
+    return ProblemaOptimizacion(
+        objetivo=objetivo,
+        funcion=funcion,
+        variables={nombre: Variable(*limites) for nombre, limites in variables.items()},
+        restricciones=list(restricciones or []),
+        parametros=ParametrosGA(**parametros),
+    )
