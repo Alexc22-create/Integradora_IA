@@ -24,7 +24,7 @@ from integradora.experto.hechos import Hechos
 # Los algoritmos del Experimento A (búsqueda) y del B (optimización); este es el orden
 # canónico de todas las listas que produce el motor.
 ALGORITMOS_A = ("BFS", "DFS", "UCS", "Greedy", "A*")
-ALGORITMOS_B = ("Genético",)
+ALGORITMOS_B = ("Hill Climbing", "Genético")
 ALGORITMOS = ALGORITMOS_A + ALGORITMOS_B
 
 Fase = Literal["derivar", "concluir"]
@@ -145,11 +145,12 @@ REGLAS: list[Regla] = [
         lambda h: h.get("tipo") in ("optimizacion", "paisaje"),
         Efecto(
             hechos={"experimento": "B"},
-            compatibles=("Genético",),
-            recomendados=("Genético",),
+            compatibles=("Hill Climbing", "Genético"),
+            recomendados=("Hill Climbing", "Genético"),
         ),
-        "Una función objetivo (o un paisaje de valores) no es un grafo: se optimiza con el "
-        "algoritmo genético (Experimento B).",
+        "Una función objetivo (o un paisaje de valores) no es un grafo: se optimiza con una "
+        "búsqueda local (Hill Climbing, con laterales y reinicios) y con el algoritmo "
+        "genético, y se comparan (Experimento B).",
     ),
     Regla(
         "R02",

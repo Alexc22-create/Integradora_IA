@@ -184,6 +184,25 @@ class ParametrosGA:
 
 
 @dataclass
+class ParametrosHC:
+    """Parámetros del Hill Climbing (ascenso de colina con laterales y reinicios).
+
+    ``max_laterales`` es cuántos movimientos laterales seguidos (a un vecino con el mismo
+    valor) se permiten antes de dar la meseta por perdida; ``reinicios`` es cuántas veces se
+    vuelve a empezar desde un estado al azar después del primer intento; ``max_iteraciones``
+    es el tope de pasos en total; ``paso_relativo`` es el tamaño del paso de una variable
+    real, como fracción de su rango (las variables enteras y el paisaje avanzan de uno en uno).
+    La semilla no está aquí: es la del problema (``problema.parametros.semilla``), la misma
+    que usa el genético, para que ambos se comparen bajo las mismas condiciones.
+    """
+
+    max_laterales: int = 5
+    reinicios: int = 5
+    max_iteraciones: int = 1000
+    paso_relativo: float = 0.01
+
+
+@dataclass
 class ProblemaOptimizacion:
     """Función a maximizar o minimizar con variables acotadas y restricciones."""
 

@@ -2,6 +2,9 @@
 
 ``dibujar_convergencia`` muestra el mejor valor y el promedio de cada generación.
 ``dibujar_corridas`` muestra el mejor valor de cada corrida de ``comparar_corridas``.
+Para el Hill Climbing: ``dibujar_convergencia_hc`` (valor por paso), ``dibujar_trayectoria_hc``
+(los estados que recorrió sobre la función) y ``dibujar_comparacion_algoritmos`` (cada corrida
+contra la del genético con la misma semilla).
 ``dibujar_funcion`` dibuja la función objetivo con la población final y el mejor individuo
 encima: una curva si tiene una variable, un mapa de colores con curvas de nivel si tiene dos
 y nada (``None``) con cero o con tres o más, que no se pueden ver en un plano. En un paisaje
@@ -26,6 +29,7 @@ from matplotlib.figure import Figure
 from integradora.datos.modelos import ProblemaOptimizacion, ProblemaPaisaje, Variable
 from integradora.optimizacion.expresiones import compilar_funcion
 from integradora.optimizacion.genetico import ResultadoGenetico
+from integradora.optimizacion.hill_climbing import INICIO, REINICIO, ResultadoHC
 from integradora.visual.estilo import (
     COLOR_BORDE,
     COLOR_MEJOR,
@@ -122,6 +126,209 @@ def dibujar_corridas(tabla: pd.DataFrame, resumen: Mapping[str, float]) -> Figur
     eje.set_xlabel(texto_seguro("Semilla"))
     eje.set_ylabel(texto_seguro("Valor de la función"))
     eje.set_title(texto_seguro("Mejor valor en cada corrida"), fontsize=11)
+    eje.grid(True, axis="y", alpha=0.3)
+    eje.legend(loc="best", fontsize=9)
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# Hill Climbing: convergencia, trayectoria y comparación con el genético
+# ---------------------------------------------------------------------------
+
+MAX_PUNTOS_TRAYECTORIA = 400  # con más pasos la trayectoria se dibuja con una muestra
+_ETIQUETA_TRAYECTORIA = "Trayectoria"
+_ETIQUETA_INICIO = "Inicio de un intento"
+
+
+def dibujar_convergencia_hc(resultado: ResultadoHC) -> Figure:
+    """El valor del estado actual y el mejor valor de todos los intentos, paso a paso.
+
+    Una línea punteada vertical marca cada reinicio. Si ningún paso tuvo un valor evaluable,
+    devuelve una figura que lo dice.
+    """
+    pasos = [fila.paso for fila in resultado.pasos]
+    mejor = [fila.mejor_valor for fila in resultado.pasos]
+    actual = [fila.valor for fila in resultado.pasos]
+    if not any(math.isfinite(valor) for valor in (*mejor, *actual)):
+        return _figura_con_aviso("Ningún estado se pudo evaluar: la función falla en todo el dominio.")
+    fig, eje = _figura_con_ejes()
+    eje.plot(pasos, actual, color=COLOR_PROMEDIO, linewidth=1.4, linestyle="--", label="Estado actual")
+    eje.plot(pasos, mejor, color=COLOR_MEJOR, linewidth=2.2, label="Mejor valor")
+    reinicios = [fila.paso for fila in resultado.pasos if fila.tipo == REINICIO]
+    for i, paso in enumerate(reinicios):
+        eje.axvline(paso, color=COLOR_BORDE, linewidth=0.8, linestyle=":", alpha=0.7,
+                    label="Reinicio" if i == 0 else None)
+    eje.set_xlabel(texto_seguro("Paso"))
+    eje.set_ylabel(texto_seguro("Valor de la función"))
+    eje.set_title(texto_seguro("Convergencia del Hill Climbing"), fontsize=11)
+    eje.grid(True, alpha=0.3)
+    eje.legend(loc="best", fontsize=9)
+    return fig
+
+
+def _segmentos(resultado: ResultadoHC) -> list[list[dict[str, float]]]:
+    """Los estados que visitó cada intento, en orden (un segmento por intento)."""
+    segmentos: list[list[dict[str, float]]] = []
+    for fila in resultado.pasos:
+        if fila.tipo in (INICIO, REINICIO) or not segmentos:
+            segmentos.append([fila.estado])
+        elif fila.movimiento is not None:
+            segmentos[-1].append(fila.movimiento)
+    total = sum(len(segmento) for segmento in segmentos)
+    if total > MAX_PUNTOS_TRAYECTORIA:  # una muestra uniforme que conserva el primero y el último
+        salto = math.ceil(total / MAX_PUNTOS_TRAYECTORIA)
+        segmentos = [
+            [*segmento[:-1:salto], segmento[-1]] if len(segmento) > 1 else segmento
+            for segmento in segmentos
+        ]
+    return segmentos
+
+
+def dibujar_trayectoria_hc(
+    problema: ProblemaOptimizacion | ProblemaPaisaje, resultado: ResultadoHC
+) -> Figure | None:
+    """La función objetivo con los estados que recorrió el Hill Climbing y el mejor.
+
+    ``resultado`` tiene que venir de ``ejecutar_hill_climbing`` sobre este mismo ``problema``.
+    Devuelve ``None`` si la función no tiene una o dos variables.
+    """
+    segmentos = _segmentos(resultado)
+    if isinstance(problema, ProblemaPaisaje):
+        return _trayectoria_de_paisaje(problema, resultado, segmentos)
+    nombres = list(problema.variables)
+    if len(nombres) not in (1, 2):
+        return None
+    funcion = compilar_funcion(problema.funcion, nombres)
+    if len(nombres) == 1:
+        return _trayectoria_de_una_variable(problema, resultado, segmentos, funcion)
+    return _trayectoria_de_dos_variables(problema, resultado, segmentos, funcion)
+
+
+def _marcar_trayectoria(
+    eje: Axes,
+    segmentos: list[list[tuple[float, float]]],
+    mejor: tuple[float, float],
+    *,
+    con_borde: bool = False,
+) -> None:
+    """Cada intento como una línea con sus estados; el inicio, hueco; el mejor, una estrella."""
+    color = "white" if con_borde else COLOR_PROMEDIO
+    for i, segmento in enumerate(segmentos):
+        puntos = [(x, y) for x, y in segmento if math.isfinite(x) and math.isfinite(y)]
+        if not puntos:
+            continue
+        xs, ys = zip(*puntos)
+        eje.plot(xs, ys, color=color, linewidth=1.2, alpha=0.8, marker="o", markersize=3.5,
+                 zorder=4, label=_ETIQUETA_TRAYECTORIA if i == 0 else None)
+        eje.scatter([xs[0]], [ys[0]], s=45, facecolor="none", edgecolor="black", linewidth=1.0,
+                    zorder=5, label=_ETIQUETA_INICIO if i == 0 else None)
+    if all(math.isfinite(valor) for valor in mejor):
+        eje.scatter([mejor[0]], [mejor[1]], s=170, marker="*", facecolor=COLOR_MEJOR,
+                    edgecolor="black", linewidth=0.8, zorder=6, label=_ETIQUETA_MEJOR)
+
+
+def _trayectoria_de_paisaje(
+    problema: ProblemaPaisaje, resultado: ResultadoHC, segmentos: list[list[dict[str, float]]]
+) -> Figure:
+    estados, valores = problema.estados, problema.valores
+    fig, eje = _figura_con_ejes()
+    if len(valores) <= MAX_BARRAS:
+        eje.bar(estados, valores, width=0.8 * problema.paso, color=COLOR_PAISAJE, edgecolor=COLOR_BORDE, linewidth=0.5)
+    else:
+        eje.plot(estados, valores, color=COLOR_PROMEDIO, linewidth=1.4)
+    puntos = [[(e["x"], valores[_indice(problema, e["x"])]) for e in segmento] for segmento in segmentos]
+    mejor_x = resultado.mejor_estado["x"]
+    _marcar_trayectoria(eje, puntos, (mejor_x, resultado.mejor_valor))
+    eje.set_xlabel(texto_seguro("x"))
+    eje.set_ylabel(texto_seguro("Valor de la función"))
+    eje.set_title(texto_seguro(f"Paisaje discreto: se busca el {_OBJETIVO[problema.objetivo]}"), fontsize=11)
+    eje.grid(True, axis="y", alpha=0.3)
+    eje.legend(loc="best", fontsize=8)
+    return fig
+
+
+def _trayectoria_de_una_variable(
+    problema: ProblemaOptimizacion, resultado: ResultadoHC,
+    segmentos: list[list[dict[str, float]]], funcion: Funcion,
+) -> Figure:
+    (nombre, variable), = problema.variables.items()
+    bajo, alto = _limites(variable)
+    xs = np.linspace(bajo, alto, PUNTOS_POR_EJE)
+    ys = np.array([_evaluar(funcion, {nombre: float(x)}) for x in xs])
+    if not np.isfinite(ys).any():
+        return _figura_con_aviso(SIN_DOMINIO)
+    fig, eje = _figura_con_ejes()
+    eje.plot(xs, ys, color=COLOR_PROMEDIO, linewidth=1.8, label="f")
+    puntos = [[(e[nombre], _evaluar(funcion, e)) for e in segmento] for segmento in segmentos]
+    _marcar_trayectoria(eje, puntos, (resultado.mejor_estado[nombre], resultado.mejor_valor))
+    _ajustar_dominio(eje, bajo, alto)
+    eje.set_xlabel(texto_seguro(_etiqueta(nombre)))
+    eje.set_ylabel(texto_seguro(f"f({_etiqueta(nombre)})"))
+    eje.set_title(texto_seguro(f"Función objetivo: se busca el {_OBJETIVO[problema.objetivo]}"), fontsize=11)
+    eje.grid(True, alpha=0.3)
+    eje.legend(loc="best", fontsize=8)
+    return fig
+
+
+def _trayectoria_de_dos_variables(
+    problema: ProblemaOptimizacion, resultado: ResultadoHC,
+    segmentos: list[list[dict[str, float]]], funcion: Funcion,
+) -> Figure:
+    (nx, vx), (ny, vy) = problema.variables.items()
+    (x0, x1), (y0, y1) = _limites(vx), _limites(vy)
+    xs, ys = np.linspace(x0, x1, PUNTOS_POR_EJE), np.linspace(y0, y1, PUNTOS_POR_EJE)
+    z = np.array([[_evaluar(funcion, {nx: float(x), ny: float(y)}) for x in xs] for y in ys])
+    if not np.isfinite(z).any():
+        return _figura_con_aviso(SIN_DOMINIO)
+    fig, eje = _figura_con_ejes(derecha=0.9)
+    z = np.ma.masked_invalid(z)
+    malla = eje.pcolormesh(xs, ys, z, shading="auto", cmap="viridis")
+    if _tiene_relieve(z):
+        eje.contour(xs, ys, z, levels=10, colors="white", linewidths=0.5, alpha=0.6)
+    barra = fig.colorbar(malla, ax=eje)
+    barra.set_label(texto_seguro(f"f({_etiqueta(nx)}, {_etiqueta(ny)})"))
+    puntos = [[(e[nx], e[ny]) for e in segmento] for segmento in segmentos]
+    mejor = resultado.mejor_estado
+    _marcar_trayectoria(eje, puntos, (mejor[nx], mejor[ny]), con_borde=True)
+    _ajustar_dominio(eje, x0, x1)
+    _ajustar_dominio(eje, y0, y1, vertical=True)
+    eje.set_xlabel(texto_seguro(_etiqueta(nx)))
+    eje.set_ylabel(texto_seguro(_etiqueta(ny)))
+    eje.set_title(texto_seguro(f"Función objetivo: se busca el {_OBJETIVO[problema.objetivo]}"), fontsize=11)
+    eje.legend(loc="upper right", fontsize=8, framealpha=0.85)
+    return fig
+
+
+def dibujar_comparacion_algoritmos(tabla_hc: pd.DataFrame, tabla_ga: pd.DataFrame) -> Figure:
+    """El mejor valor de cada corrida de los dos algoritmos, una pareja de barras por semilla.
+
+    ``tabla_hc`` y ``tabla_ga`` son las de ``comparar_corridas_hc`` y ``comparar_corridas``;
+    se emparejan por semilla. Una corrida sin valor no tiene barra; si ninguna lo tiene, la
+    figura lo dice.
+    """
+    hc = {int(s): float(v) for s, v in zip(tabla_hc["Semilla"], tabla_hc["Mejor valor"])}
+    ga = {int(s): float(v) for s, v in zip(tabla_ga["Semilla"], tabla_ga["Mejor fitness"])}
+    semillas = sorted(set(hc) | set(ga))
+    if not any(math.isfinite(v) for v in (*hc.values(), *ga.values())):
+        return _figura_con_aviso(SIN_EVALUAR)
+    fig, eje = _figura_con_ejes()
+    ancho = 0.4
+    for desplazamiento, datos, color, etiqueta in (
+        (-ancho / 2, hc, COLOR_PROMEDIO, "Hill Climbing"),
+        (ancho / 2, ga, COLOR_MEJOR, "Genético"),
+    ):
+        visibles = [(i + desplazamiento, datos[s]) for i, s in enumerate(semillas)
+                    if s in datos and math.isfinite(datos[s])]
+        if visibles:
+            eje.bar([x for x, _ in visibles], [v for _, v in visibles], width=ancho, color=color,
+                    edgecolor=COLOR_BORDE, linewidth=0.6, label=etiqueta)
+    salto = max(1, math.ceil(len(semillas) / MAX_ETIQUETAS_CORRIDAS))
+    posiciones = list(range(len(semillas)))
+    eje.set_xticks(posiciones[::salto], [str(s) for s in semillas][::salto])
+    eje.set_xlim(-0.7, len(semillas) - 0.3)
+    eje.set_xlabel(texto_seguro("Semilla"))
+    eje.set_ylabel(texto_seguro("Valor de la función"))
+    eje.set_title(texto_seguro("Mejor valor de cada corrida: Hill Climbing contra genético"), fontsize=11)
     eje.grid(True, axis="y", alpha=0.3)
     eje.legend(loc="best", fontsize=9)
     return fig

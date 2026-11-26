@@ -113,22 +113,26 @@ CATALOGO_EXPERIMENTOS: tuple[Experimento, ...] = (
     ),
     Experimento(
         id="E5",
-        titulo="Genético en N corridas: cuánto varía el resultado",
-        pregunta="¿Qué tan cerca del óptimo llega el genético y cuánto cambia de una corrida a "
-        "otra?",
-        hipotesis="El mejor valor mejora generación tras generación y, en N corridas con "
-        "semillas distintas, queda cerca del óptimo con poca desviación.",
-        principal="Genético",
+        titulo="Hill Climbing contra genético en N corridas",
+        pregunta="¿Llega el Hill Climbing (con laterales y reinicios) al mismo valor que el "
+        "genético, con cuántas evaluaciones y cuánto cambia el resultado de una corrida a otra?",
+        hipotesis="El Hill Climbing sube rápido pero puede quedarse en un óptimo local; los "
+        "reinicios lo ayudan y el genético, que explora más, debería variar menos entre corridas "
+        "a costa de más evaluaciones.",
+        principal="Hill Climbing",
+        contrastes=("Genético",),
         metricas=(
             "mejor valor de cada corrida",
             "media y desviación estándar del mejor valor",
-            "mejor aptitud por generación",
-            "evaluaciones acumuladas",
+            "evaluaciones de la función",
+            "pasos del Hill Climbing y generaciones del genético hasta converger",
+            "tiempo de ejecución",
         ),
         condiciones=(
-            "N corridas (por ejemplo 10) con semillas distintas",
-            "mismos parámetros en todas las corridas (población, generaciones, cruce, "
-            "mutación y elitismo)",
+            "N corridas (por ejemplo 10) con las mismas semillas en los dos algoritmos",
+            "mismo problema y mismo objetivo (maximizar o minimizar)",
+            "parámetros fijos en todas las corridas (laterales, reinicios y pasos del Hill "
+            "Climbing; población, generaciones, cruce, mutación y elitismo del genético)",
         ),
     ),
 )
@@ -190,12 +194,12 @@ def _hipotesis(id_experimento: str, hechos: Hechos, principal: str) -> str:
     if id_experimento == "E3":
         return _hipotesis_de_la_heuristica(hechos)
     if id_experimento == "E5":
-        corridas = (
-            "sobre el paisaje" if hechos.get("tipo") == "paisaje" else "sobre la función objetivo"
-        )
+        donde = "el paisaje" if hechos.get("tipo") == "paisaje" else "la función objetivo"
         return (
-            f"El genético mejora su mejor valor generación tras generación y, en N corridas con "
-            f"semillas distintas {corridas}, queda cerca del óptimo con poca desviación."
+            f"En {donde}, el Hill Climbing sube rápido pero puede quedarse en un óptimo local: "
+            "sus reinicios lo ayudan a escapar, y el genético, que explora más estados a la "
+            "vez, debería variar menos entre corridas con semillas distintas a costa de más "
+            "evaluaciones."
         )
     return _POR_ID[id_experimento].hipotesis
 
@@ -263,7 +267,7 @@ def proponer_experimento(
     nombre = objetivo if objetivo else "elegido"
 
     if tipo in ("optimizacion", "paisaje"):
-        id_experimento = "E5" if "Genético" in compatibles else None
+        id_experimento = "E5" if "Hill Climbing" in compatibles else None
     else:
         id_experimento = _elegir(hechos, meta, compatibles)
     if id_experimento is None:

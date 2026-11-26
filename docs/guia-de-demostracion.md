@@ -22,8 +22,8 @@ los algoritmos recomendados (o marca todos) y pulsa **Ejecutar**.
 | 4 | `laberinto_con_salida.json` | Ruta en el laberinto | Celdas expandidas numeradas y la ruta en rojo |
 | 5 | `laberinto_sin_salida.json` | Sin solución | Título **Sin camino** en rojo y «No existe ruta del inicio al objetivo» |
 | 6 | `heuristica_manual.json` | Greedy y A* | Solo se ofrecen hacia `C`, el objetivo para el que se declaró `h(n)` |
-| 7 | `optimizacion_paisaje.json` | Genético sobre un paisaje | Gráfica del paisaje con el mejor estado, tabla de generaciones, 10 corridas comparadas |
-| 8 | `optimizacion_funcion.json` | Genético sobre una función | Parámetros editables, restricción respetada, conclusión de cinco partes |
+| 7 | `optimizacion_paisaje.json` | Hill Climbing y genético sobre un paisaje | Trayectoria del HC y paisaje con el mejor estado, tablas, 10 corridas comparadas |
+| 8 | `optimizacion_funcion.json` | Hill Climbing y genético sobre una función | Parámetros editables, restricción respetada, conclusión de cinco partes |
 | 9 | `objetivo_inexistente.json` | Objetivo que no es un nodo | Aviso «el nodo objetivo … no existe en el grafo; elige uno de la lista»; no ejecuta nada a ciegas |
 | 10 | `invalido_sintaxis.json` y los demás `invalido_*.json` | Archivo defectuoso | Un error en español que dice qué corregir (línea y columna, nodo, fila o valor) |
 
@@ -70,13 +70,10 @@ paisaje de 100 000 puntos) los genera `tests/test_hostiles.py`.
 
 ## Riesgo conocido: Hill Climbing
 
-El manual del profesor (§3, §8.2 y §13) lista **Hill Climbing** como el algoritmo de
-optimización requerido y el genético como opcional con valor extra. El equipo decidió
-implementar solo el genético, así que:
+Hill Climbing ya está integrado (paisaje discreto y funciones), con laterales, reinicios,
+máximo/mínimo y las columnas de traza del manual. Dos límites para decirlos con franqueza:
 
-- no hay un «grafo para HC» entre los ejemplos (el manual lo pide en §10);
-- si la rúbrica califica Hill Climbing, esos puntos están en riesgo.
-
-Conviene confirmarlo con el profesor antes de la entrega. El código de Hill Climbing sigue
-en el historial de git (commit anterior a `chore: quitar Hill Climbing`) y se puede
-recuperar.
+- no se implementó Hill Climbing sobre grafos: el manual lo pide en §10 como «grafo para HC»
+  y su «evaluación local del movimiento» es ambigua; conviene confirmar con el profesor qué espera;
+- con la semilla fija el resultado se repite, pero un HC sin reinicios puede quedarse en un
+  óptimo local: es lo que muestra `optimizacion_meseta.json`.

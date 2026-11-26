@@ -1,5 +1,5 @@
 """Aplicación Streamlit: búsqueda en grafos, árboles y laberintos (Experimento A) y
-optimización de funciones con el algoritmo genético.
+optimización de funciones con Hill Climbing y con el algoritmo genético.
 
 Este archivo solo orquesta la pantalla; ningún algoritmo ni regla vive aquí. Cada bloque de la
 pantalla es una función pequeña, para añadir bloques sin reescribir los que ya existen.
@@ -20,11 +20,12 @@ página.
 
 Una función de optimización o un paisaje discreto tiene su propia pantalla
 (``pantalla_de_optimizacion``): "Información detectada", la pregunta ¿Maximizar o minimizar?
-(por defecto, lo que dice el archivo), la recomendación (siempre el genético), el experimento
-E5, los seis parámetros del genético (por defecto, los del archivo), el número de corridas y
-Ejecutar. Los parámetros se validan antes de ejecutar y el trabajo total se limita a
-``MAX_EVALUACIONES``. Los resultados son dos pestañas: "Genético" (las seis evidencias del
-manual) y "Comparativa (N corridas)" (el mejor valor de cada corrida, su media y su desviación, y la
+(por defecto, lo que dice el archivo), la recomendación (Hill Climbing y genético), el experimento
+E5, los parámetros del Hill Climbing (laterales, reinicios, iteraciones y paso) y los seis del
+genético (por defecto, los del archivo), el número de corridas y Ejecutar. Los parámetros se
+validan antes de ejecutar y el trabajo total se limita a ``MAX_EVALUACIONES``. Los resultados son
+tres pestañas: "Hill Climbing" y "Genético" (las seis evidencias del manual de cada uno) y
+"Comparativa (N corridas)" (tabla por algoritmo, el mejor valor de cada corrida, condiciones y la
 conclusión de cinco partes).
 
 Reglas que atraviesan todo el archivo:
@@ -70,7 +71,13 @@ from integradora.comparativa.explicacion import (
     conclusion_automatica,
     explicar,
 )
-from integradora.comparativa.optimizacion import conclusion_de_corridas
+from integradora.comparativa.optimizacion import (
+    ComparacionOptimizacion,
+    comparar_hc_y_genetico,
+    conclusion_hc_vs_genetico,
+    condiciones_de_hill_climbing,
+    tabla_de_resumen,
+)
 from integradora.comparativa.tabla import (
     Condicion,
     comparables,
@@ -87,6 +94,7 @@ from integradora.datos.cargador import (
 from integradora.datos.modelos import (
     Incidencia,
     ParametrosGA,
+    ParametrosHC,
     Problema,
     ProblemaGrafo,
     ProblemaLaberinto,
@@ -113,7 +121,24 @@ from integradora.optimizacion.genetico import (
 from integradora.visual.comparativa import dibujar_desempeno
 from integradora.visual.grafo import dibujar_grafo
 from integradora.visual.laberinto import dibujar_laberinto
-from integradora.visual.optimizacion import dibujar_convergencia, dibujar_corridas, dibujar_funcion
+from integradora.optimizacion.hill_climbing import (
+    ResultadoHC,
+    cambios_del_mejor_hc,
+    condicion_de_terminacion_hc,
+    ejecutar_hill_climbing,
+    evaluaciones_esperadas_hc,
+    paso_de_convergencia,
+    tabla_hill_climbing,
+    validar_parametros_hc,
+)
+from integradora.visual.optimizacion import (
+    dibujar_comparacion_algoritmos,
+    dibujar_convergencia,
+    dibujar_convergencia_hc,
+    dibujar_corridas,
+    dibujar_funcion,
+    dibujar_trayectoria_hc,
+)
 
 LOG = logging.getLogger("integradora.app")
 
@@ -156,11 +181,12 @@ ETIQUETAS_CRITERIO = {
     "tiempo": "Menor tiempo",
 }
 ETIQUETA_DE_LA_EXPLICACION = "Por qué ocurrió (reglas del sistema experto)"
-# Optimización con el algoritmo genético (la única que se ofrece).
+# Optimización: Hill Climbing (el principal) y el algoritmo genético (el contraste).
+PESTANA_HC = "Hill Climbing"
 PESTANA_GENETICO = "Genético"
 OPCIONES_MODO = ("Maximizar", "Minimizar")
 META_OPTIMIZAR = "optimizar"
-# Las seis evidencias del manual (§8.3) para el genético, en su orden. La tercera es, como
+# Las seis evidencias del manual (§8.3) para cada algoritmo de optimización, en su orden. La tercera es, como
 # dice el manual para optimización, la secuencia de soluciones: aquí, las mejores que fue dejando.
 EVIDENCIAS_GENETICO = (
     "Representación gráfica",
@@ -170,6 +196,7 @@ EVIDENCIAS_GENETICO = (
     "Resumen de ejecución",
     "Condición de terminación",
 )
+EVIDENCIAS_HC = EVIDENCIAS_GENETICO
 CORRIDAS_POR_DEFECTO = 10
 MIN_CORRIDAS = 2  # con una sola corrida no hay con qué comparar
 MAX_CORRIDAS = 100
@@ -1370,9 +1397,9 @@ def consultar_experto_de_optimizacion(
 ) -> tuple[ResultadoInferencia | None, ProblemaOptimizacion | ProblemaPaisaje]:
     """Información detectada, la pregunta de maximizar o minimizar y la recomendación.
 
-    En optimización el sistema experto solo conoce un algoritmo (el genético) y no hay rutas:
-    la prioridad (rapidez o garantía) no cambia nada y no se pregunta. Si el análisis o el
-    motor fallan se avisa y la pantalla sigue, porque el genético se puede ejecutar igual.
+    En optimización el sistema experto conoce dos algoritmos (Hill Climbing y genético) y no
+    hay rutas: la prioridad (rapidez o garantía) no cambia nada y no se pregunta. Si el análisis
+    o el motor fallan se avisa y la pantalla sigue, porque los dos se pueden ejecutar igual.
     Devuelve ``(inferencia, problema con el modo elegido)``.
     """
     hechos = None
@@ -1387,7 +1414,7 @@ def consultar_experto_de_optimizacion(
         with aislar_fallos("consultar el sistema experto"):
             inferencia = inferir(hechos, META_OPTIMIZAR, PRIORIDAD_POR_DEFECTO)
     if inferencia is None:
-        st.caption("Se ejecuta el algoritmo genético, el que resuelve este tipo de archivo.")
+        st.caption("Se ejecutan Hill Climbing y el algoritmo genético, los que resuelven este tipo de archivo.")
     else:
         mostrar_recomendacion(inferencia)
     return inferencia, problema
@@ -1443,6 +1470,52 @@ def elegir_parametros(
     )
 
 
+def elegir_parametros_hc(
+    archivo: str, problema: ProblemaOptimizacion | ProblemaPaisaje
+) -> ParametrosHC | None:
+    """Los parámetros del Hill Climbing (laterales, reinicios, iteraciones y paso).
+
+    No se acotan en el campo: ``revisar_configuracion`` dice qué está mal. Devuelve ``None`` si
+    alguno quedó vacío. La semilla es la del genético (así los dos se comparan bajo las mismas
+    condiciones).
+    """
+    base = ParametrosHC()
+    st.subheader("Parámetros del Hill Climbing")
+    columnas = st.columns(4)
+    with columnas[0]:
+        laterales = st.number_input(
+            "Movimientos laterales", value=int(base.max_laterales), step=1,
+            key=f"hc_max_laterales::{archivo}",
+            help="Cuántos movimientos seguidos a un vecino con el mismo valor se permiten en una "
+            "meseta antes de rendirse.",
+        )
+    with columnas[1]:
+        reinicios = st.number_input(
+            "Reinicios", value=int(base.reinicios), step=1, key=f"hc_reinicios::{archivo}",
+            help="Cuántas veces se vuelve a empezar desde un estado al azar cuando la búsqueda "
+            "se queda en un óptimo local.",
+        )
+    with columnas[2]:
+        iteraciones = st.number_input(
+            "Iteraciones máximas", value=int(base.max_iteraciones), step=1,
+            key=f"hc_max_iteraciones::{archivo}", help="Tope de pasos en total, entre todos los intentos.",
+        )
+    with columnas[3]:
+        paso = st.number_input(
+            "Paso (variables reales)", value=float(base.paso_relativo), step=0.005, format="%g",
+            key=f"hc_paso_relativo::{archivo}",
+            help="Tamaño del paso de una variable real como fracción de su rango (entre 0 y 1). "
+            "Las variables enteras y el paisaje avanzan de uno en uno.",
+        )
+    valores = (laterales, reinicios, iteraciones, paso)
+    if any(valor is None for valor in valores):
+        return None
+    return ParametrosHC(
+        max_laterales=int(laterales), reinicios=int(reinicios),
+        max_iteraciones=int(iteraciones), paso_relativo=float(paso),
+    )
+
+
 def elegir_corridas(archivo: str) -> int:
     """Cuántas corridas se comparan (experimento E5): de ``MIN_CORRIDAS`` a ``MAX_CORRIDAS``."""
     corridas = st.number_input(
@@ -1458,40 +1531,62 @@ def elegir_corridas(archivo: str) -> int:
     return int(corridas) if corridas is not None else CORRIDAS_POR_DEFECTO
 
 
-def revisar_configuracion(parametros: ParametrosGA | None, corridas: int) -> str | None:
+def revisar_configuracion(
+    problema: ProblemaOptimizacion | ProblemaPaisaje,
+    parametros: ParametrosGA | None,
+    parametros_hc: ParametrosHC | None,
+    corridas: int,
+) -> str | None:
     """Por qué no se puede ejecutar todavía (parámetros inválidos o demasiado trabajo), o ``None``."""
+    if parametros_hc is None:
+        return "Escribe un valor en cada parámetro del Hill Climbing."
+    error = validar_parametros_hc(parametros_hc)
+    if error is not None:
+        return error
     if parametros is None:
         return "Escribe un valor en cada parámetro del algoritmo genético."
     error = validar_parametros(parametros)
     if error is not None:
         return error
-    total = (1 + corridas) * evaluaciones_esperadas(parametros)
+    por_genetico = (1 + corridas) * evaluaciones_esperadas(parametros)
+    por_hc = (1 + corridas) * evaluaciones_esperadas_hc(problema, parametros_hc)
+    total = por_genetico + por_hc
     if total > MAX_EVALUACIONES:
         return (
-            f"Con estos valores el genético haría {total:,} evaluaciones de la función (la corrida "
-            f"y las {corridas} corridas de la comparación); el máximo es {MAX_EVALUACIONES:,}. "
-            "Baja la población, las generaciones o las corridas."
+            f"Con estos valores los dos algoritmos harían hasta {total:,} evaluaciones de la "
+            f"función (la corrida y las {corridas} corridas de la comparación); el máximo es "
+            f"{MAX_EVALUACIONES:,}. Baja la población, las generaciones, las iteraciones, los "
+            "reinicios o las corridas."
         )
     return None
 
 
 def ejecutar_optimizacion(
-    problema: ProblemaOptimizacion | ProblemaPaisaje, corridas: int
+    problema: ProblemaOptimizacion | ProblemaPaisaje, parametros_hc: ParametrosHC, corridas: int
 ) -> dict:
-    """La corrida con la semilla del ajuste y la comparación de ``corridas`` corridas.
+    """Una corrida de cada algoritmo (con la semilla del ajuste) y la comparación de ``corridas``.
 
-    Cada parte falla por separado y queda en ``None``: la otra se muestra igual.
+    Cada parte falla por separado y queda en ``None``: las otras se muestran igual.
     """
-    corrida = comparativa = None
+    corrida_hc = corrida = comparacion = None
+    try:
+        corrida_hc = ejecutar_hill_climbing(problema, parametros_hc)
+    except Exception:
+        LOG.exception("Falló el Hill Climbing")
     try:
         corrida = ejecutar_genetico(problema)
     except Exception:
         LOG.exception("Falló el algoritmo genético")
     try:
-        comparativa = comparar_corridas(problema, corridas)
+        comparacion = comparar_hc_y_genetico(problema, parametros_hc, corridas)
     except Exception:
-        LOG.exception("Falló la comparación de corridas del genético")
-    return {"corrida": corrida, "comparativa": comparativa}
+        LOG.exception("Falló la comparación de corridas")
+    return {
+        "corrida_hc": corrida_hc,
+        "corrida": corrida,
+        "comparacion": comparacion,
+        "parametros_hc": parametros_hc,
+    }
 
 
 def _texto_de_valor(valor: float) -> str:
@@ -1549,6 +1644,80 @@ def mostrar_resumen_del_genetico(res: ResultadoGenetico) -> None:
     st.markdown(" · ".join(cifras))
 
 
+def mostrar_graficas_de_hc(
+    problema: ProblemaOptimizacion | ProblemaPaisaje, res: ResultadoHC
+) -> None:
+    """Evidencia 1: la función con la trayectoria y el mejor, y la convergencia."""
+    with aislar_fallos("dibujar la trayectoria del Hill Climbing"):
+        figura = dibujar_trayectoria_hc(problema, res)
+        if figura is None:
+            st.caption(
+                "La trayectoria solo se dibuja con una o dos variables; la de convergencia sí "
+                "se muestra."
+            )
+        else:
+            st.pyplot(figura)
+    with aislar_fallos("dibujar la gráfica de convergencia del Hill Climbing"):
+        st.pyplot(dibujar_convergencia_hc(res))
+
+
+def mostrar_mejor_solucion_de_hc(res: ResultadoHC) -> None:
+    """Evidencia 4: el mejor estado con su valor, o el aviso de que nada se pudo evaluar."""
+    if not math.isfinite(res.mejor_valor):
+        st.warning("Ningún estado se pudo evaluar: la función falla en todo el dominio.")
+        return
+    estado = markdown_seguro(texto_de_individuo(res.mejor_estado))
+    st.success(f"Mejor solución: {estado} (valor {formatear_numero(res.mejor_valor)})")
+    if not res.factible:
+        st.warning("La mejor solución encontrada no cumple todas las restricciones.")
+
+
+def mostrar_resumen_de_hc(res: ResultadoHC) -> None:
+    """Evidencia 5: mejor valor, iteraciones, reinicios, laterales, evaluaciones y tiempo."""
+    st.markdown(
+        f"**Mejor valor:** {_texto_de_valor(res.mejor_valor)} · "
+        f"**Iteraciones:** {res.iteraciones} · **Reinicios:** {res.reinicios_hechos} · "
+        f"**Movimientos laterales:** {res.laterales_hechos} · **Evaluaciones:** {res.evaluaciones}"
+    )
+    cifras = [f"**Tiempo:** {_texto_de_tiempo(res.tiempo_s)}", f"**Semilla:** {res.semilla}"]
+    if math.isfinite(res.mejor_valor):
+        cifras.append(f"**Dejó de mejorar en el paso:** {paso_de_convergencia(res)}")
+    st.markdown(" · ".join(cifras))
+
+
+def mostrar_hill_climbing(
+    problema: ProblemaOptimizacion | ProblemaPaisaje, res: ResultadoHC | None
+) -> None:
+    """Contenido de la pestaña del Hill Climbing: las seis evidencias del manual, numeradas."""
+    if res is None:
+        st.error("No se pudo ejecutar el Hill Climbing con este archivo.")
+        return
+    bloques = (
+        ("dibujar las gráficas del Hill Climbing", lambda: mostrar_graficas_de_hc(problema, res)),
+        (
+            "mostrar la tabla de iteraciones del Hill Climbing",
+            lambda: mostrar_tabla_recortada(tabla_hill_climbing(res), "filas (el estado inicial y los pasos)"),
+        ),
+        (
+            "mostrar la secuencia de mejores soluciones",
+            lambda: (
+                st.caption("Solo los pasos en los que mejoró el mejor valor."),
+                mostrar_tabla_recortada(cambios_del_mejor_hc(res), "filas"),
+            ),
+        ),
+        ("mostrar la mejor solución", lambda: mostrar_mejor_solucion_de_hc(res)),
+        ("mostrar el resumen de ejecución del Hill Climbing", lambda: mostrar_resumen_de_hc(res)),
+        (
+            "mostrar la condición de terminación del Hill Climbing",
+            lambda: st.markdown(markdown_seguro(condicion_de_terminacion_hc(res))),
+        ),
+    )
+    for numero, (evidencia, (descripcion, mostrar)) in enumerate(zip(EVIDENCIAS_HC, bloques), start=1):
+        st.markdown(f"##### {numero}. {evidencia}")
+        with aislar_fallos(descripcion):
+            mostrar()
+
+
 def mostrar_genetico(
     problema: ProblemaOptimizacion | ProblemaPaisaje, res: ResultadoGenetico | None
 ) -> None:
@@ -1594,26 +1763,32 @@ def texto_del_resumen_de_corridas(resumen: dict[str, float]) -> str:
     )
 
 
-def mostrar_corridas(
-    problema: ProblemaOptimizacion | ProblemaPaisaje, comparativa: tuple | None
+def mostrar_comparativa_de_optimizacion(
+    problema: ProblemaOptimizacion | ProblemaPaisaje,
+    comparacion: ComparacionOptimizacion | None,
+    parametros_hc: ParametrosHC,
 ) -> None:
-    """Pestaña de la comparación de corridas: tabla, gráfica, resumen y condiciones."""
-    if comparativa is None:
-        st.error("No se pudieron comparar las corridas del algoritmo genético.")
+    """Pestaña de la comparación: resumen por algoritmo, corridas de cada uno, gráfica,
+    condiciones y la conclusión de cinco partes."""
+    if comparacion is None:
+        st.error("No se pudieron comparar las corridas de los algoritmos.")
         return
-    tabla, resumen = comparativa
-    with aislar_fallos("mostrar la tabla de las corridas"):
-        st.dataframe(tabla, hide_index=True)
+    with aislar_fallos("mostrar el resumen por algoritmo"):
+        st.dataframe(tabla_de_resumen(comparacion, problema.objetivo), hide_index=True)
+    with aislar_fallos("mostrar la tabla de las corridas del Hill Climbing"):
+        st.markdown("**Corridas del Hill Climbing**")
+        st.dataframe(comparacion.tabla_hc, hide_index=True)
+    with aislar_fallos("mostrar la tabla de las corridas del genético"):
+        st.markdown("**Corridas del genético**")
+        st.dataframe(comparacion.tabla_ga, hide_index=True)
     with aislar_fallos("dibujar la gráfica de las corridas"):
-        st.pyplot(dibujar_corridas(tabla, resumen))
-    with aislar_fallos("resumir las corridas"):
-        st.markdown(texto_del_resumen_de_corridas(resumen))
+        st.pyplot(dibujar_comparacion_algoritmos(comparacion.tabla_hc, comparacion.tabla_ga))
     with aislar_fallos("registrar las condiciones de la comparación"):
-        semillas = tuple(int(semilla) for semilla in tabla["Semilla"])
+        semillas = tuple(int(semilla) for semilla in comparacion.tabla_hc["Semilla"])
         condiciones = registro_de_condiciones(problema, None, None, semillas=semillas)
-        st.markdown(texto_de_condiciones(condiciones))
-    with aislar_fallos("redactar la conclusión de las corridas"):
-        mostrar_partes_de_la_conclusion(conclusion_de_corridas(problema, tabla, resumen))
+        st.markdown(texto_de_condiciones([*condiciones, *condiciones_de_hill_climbing(parametros_hc)]))
+    with aislar_fallos("redactar la conclusión de la comparación"):
+        mostrar_partes_de_la_conclusion(conclusion_hc_vs_genetico(problema, comparacion, parametros_hc))
 
 
 def mostrar_ultima_optimizacion(
@@ -1627,26 +1802,31 @@ def mostrar_ultima_optimizacion(
     if datos is None:
         return
     st.subheader("Resultados")
-    genetico, comparativa = st.tabs([PESTANA_GENETICO, f"Comparativa ({corridas} corridas)"])
+    hill, genetico, comparativa = st.tabs(
+        [PESTANA_HC, PESTANA_GENETICO, f"Comparativa ({corridas} corridas)"]
+    )
+    with hill:
+        mostrar_hill_climbing(problema, datos["corrida_hc"])
     with genetico:
         mostrar_genetico(problema, datos["corrida"])
     with comparativa:
-        mostrar_corridas(problema, datos["comparativa"])
+        mostrar_comparativa_de_optimizacion(problema, datos["comparacion"], datos["parametros_hc"])
 
 
 def pantalla_de_optimizacion(
     archivo: str, problema: ProblemaOptimizacion | ProblemaPaisaje
 ) -> None:
-    """Preguntar, recomendar, ajustar los parámetros, ejecutar el genético y ver los resultados."""
+    """Preguntar, recomendar, ajustar los parámetros, ejecutar los dos algoritmos y ver los resultados."""
     inferencia, problema = consultar_experto_de_optimizacion(archivo, problema)
     experimento, _ = panel_del_experimento(
-        archivo, inferencia, None, [PESTANA_GENETICO], con_boton=False
+        archivo, inferencia, None, [PESTANA_HC, PESTANA_GENETICO], con_boton=False
     )
     if experimento is not None:
         st.caption("El experimento se ejecuta con las corridas que se eligen abajo.")
+    parametros_hc = elegir_parametros_hc(archivo, problema)
     parametros = elegir_parametros(archivo, problema)
     corridas = elegir_corridas(archivo)
-    error = revisar_configuracion(parametros, corridas)
+    error = revisar_configuracion(problema, parametros, parametros_hc, corridas)
     if error is not None:
         st.error(markdown_seguro(error))
     else:
@@ -1656,6 +1836,7 @@ def pantalla_de_optimizacion(
     firma = (
         problema.objetivo,
         dataclasses.astuple(parametros) if parametros is not None else None,
+        dataclasses.astuple(parametros_hc) if parametros_hc is not None else None,
         corridas,
     )
     bloqueado = error is not None
@@ -1663,7 +1844,7 @@ def pantalla_de_optimizacion(
         st.session_state["ultima_ejecucion"] = {
             "archivo": archivo,
             "firma": firma,
-            "optimizacion": ejecutar_optimizacion(problema, corridas),
+            "optimizacion": ejecutar_optimizacion(problema, parametros_hc, corridas),
             "inferencia": inferencia,
         }
     mostrar_ultima_optimizacion(archivo, firma, problema, corridas)

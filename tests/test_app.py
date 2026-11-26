@@ -2521,11 +2521,12 @@ def test_errores_no_terminan_la_sesion(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Optimización: la pantalla del algoritmo genético (Hill Climbing no se incluye)
+# Optimización: la pantalla de Hill Climbing y del algoritmo genético
 # ---------------------------------------------------------------------------
 
 OPT = "optimizacion_funcion.json"
 PAISAJE = "optimizacion_paisaje.json"
+PESTANA_HC = "Hill Climbing"
 PESTANA_GENETICO = "Genético"
 EVIDENCIAS_GENETICO = [
     "1. Representación gráfica",
@@ -2539,6 +2540,7 @@ PARAMETROS_BASE = {
     "poblacion": 60, "generaciones": 120, "elitismo": 2,
     "prob_cruce": 0.8, "prob_mutacion": 0.1, "semilla": 42,
 }
+HC_BASE = {"max_laterales": 5, "reinicios": 5, "max_iteraciones": 1000, "paso_relativo": 0.01}
 CLAVES_DE_BUSQUEDA = ("inicio", "objetivo", "algoritmos", "prioridad", "meta", "usar_heuristica")
 
 
@@ -2556,6 +2558,13 @@ def ajustar(at: AppTest, archivo: str, **valores) -> AppTest:
     return at.run()
 
 
+def ajustar_hc(at: AppTest, archivo: str, **valores) -> AppTest:
+    """Escribe valores en los campos ``hc_<nombre>::archivo`` y recarga una sola vez."""
+    for nombre, valor in valores.items():
+        at.number_input(key=f"hc_{nombre}::{archivo}").set_value(valor)
+    return at.run()
+
+
 def tabla_con(at: AppTest, columna: str):
     (tabla,) = [t.value for t in at.dataframe if columna in t.value.columns]
     return tabla
@@ -2566,11 +2575,24 @@ def tabla_del_genetico(at: AppTest):
 
 
 def tabla_de_corridas(at: AppTest):
-    return tabla_con(at, "Semilla")
+    """Las corridas del genético en la pestaña de la comparativa."""
+    return tabla_con(at, "Generaciones a converger")
 
 
-def mejor_solucion(at: AppTest) -> str:
-    (texto,) = [exito.value for exito in at.success if exito.value.startswith("Mejor solución")]
+def tabla_del_hc(at: AppTest):
+    return tabla_con(at, "Vecinos evaluados")
+
+
+def tabla_de_corridas_hc(at: AppTest):
+    return tabla_con(at, "Paso en que convergió")
+
+
+def mejor_solucion(at: AppTest, algoritmo: str = PESTANA_GENETICO) -> str:
+    """El «Mejor solución: ...» de la pestaña de ``algoritmo`` (cada uno muestra el suyo)."""
+    (texto,) = [
+        exito.value for exito in pestana(at, algoritmo).success
+        if exito.value.startswith("Mejor solución")
+    ]
     return desescapar(texto)
 
 
@@ -2583,19 +2605,25 @@ def test_optimizacion_funcion_flujo_completo():
     assert not at.exception and len(at.error) == 0
     assert at.radio(key=f"modo::{OPT}").value == "Maximizar"  # el archivo pide max
     assert {n: at.number_input(key=f"ga_{n}::{OPT}").value for n in PARAMETROS_BASE} == PARAMETROS_BASE
+    assert {n: at.number_input(key=f"hc_{n}::{OPT}").value for n in HC_BASE} == HC_BASE
     assert at.number_input(key=f"ga_corridas::{OPT}").value == 10
     assert len(at.dataframe) == 0 and len(at.tabs) == 0  # nada antes de ejecutar
 
     ejecutar(at)
     assert not at.exception and len(at.error) == 0
-    assert etiquetas_de_pestanas(at) == [PESTANA_GENETICO, "Comparativa (10 corridas)"]
+    assert etiquetas_de_pestanas(at) == [PESTANA_HC, PESTANA_GENETICO, "Comparativa (10 corridas)"]
     assert len(tabla_del_genetico(at)) == 121  # generación 0 y las 120 siguientes
     assert encabezados_de(texto_de(pestana(at, PESTANA_GENETICO))) == EVIDENCIAS_GENETICO
+    assert encabezados_de(texto_de(pestana(at, PESTANA_HC))) == EVIDENCIAS_GENETICO
     assert mejor_solucion(at).startswith("Mejor solución: x = 3, y = -1")
     assert "valor 10" in mejor_solucion(at)
+    assert mejor_solucion(at, PESTANA_HC).startswith("Mejor solución: x = 3")  # el paso es 0.01 del rango
+    assert len(tabla_del_hc(at)) > 1
     corridas = tabla_de_corridas(at)
     assert list(corridas["Semilla"]) == list(range(42, 52))
-    assert len(at.get("image")) == 3  # función, convergencia y corridas
+    assert list(tabla_de_corridas_hc(at)["Semilla"]) == list(range(42, 52))
+    # HC: trayectoria y convergencia; genético: función y convergencia; comparativa: una gráfica.
+    assert len(at.get("image")) == 5
 
 
 def test_optimizacion_paisaje_flujo_completo():
@@ -2606,10 +2634,12 @@ def test_optimizacion_paisaje_flujo_completo():
     assert at.number_input(key=f"ga_generaciones::{PAISAJE}").value == 40
     ejecutar(at)
     assert not at.exception and len(at.error) == 0
-    assert etiquetas_de_pestanas(at) == [PESTANA_GENETICO, "Comparativa (10 corridas)"]
+    assert etiquetas_de_pestanas(at) == [PESTANA_HC, PESTANA_GENETICO, "Comparativa (10 corridas)"]
     assert len(tabla_del_genetico(at)) == 41
     assert mejor_solucion(at).startswith("Mejor solución: x = 8")
     assert "valor 12" in mejor_solucion(at)
+    assert mejor_solucion(at, PESTANA_HC).startswith("Mejor solución: x = 8")  # 5 reinicios lo encuentran
+    assert "valor 12" in mejor_solucion(at, PESTANA_HC)
 
 
 def test_la_tabla_de_cada_optimizacion_se_serializa_con_arrow():
@@ -2627,6 +2657,7 @@ def test_minimizar_cambia_el_modo():
     ejecutar(at)
     assert not at.exception and len(at.error) == 0
     assert tabla_del_genetico(at)["Mejor fitness"].iloc[-1] < 0  # el máximo era 10
+    assert tabla_del_hc(at)["Mejor valor"].iloc[-1] < 0
     condiciones = [m for m in texto_de(pestana(at, "Comparativa (10 corridas)")) if "Se busca" in m]
     assert any("minimizar" in texto for texto in condiciones)
 
@@ -2641,6 +2672,8 @@ def test_el_modo_por_defecto_sigue_al_archivo():
     assert minimo.radio(key="modo::minimo.json").value == "Minimizar"
     ejecutar(minimo)
     assert "(valor 10)" in mejor_solucion(minimo)  # el mínimo; el máximo en [-5, 5] sería 35
+    assert mejor_solucion(minimo, PESTANA_HC).startswith("Mejor solución: x = ")
+    assert float(mejor_solucion(minimo, PESTANA_HC).rsplit("valor ", 1)[1].rstrip(")")) < 10.01
 
     paisaje = (
         '{"tipo": "optimizacion", "problema": "paisaje_discreto", "objetivo": "min", '
@@ -2650,6 +2683,7 @@ def test_el_modo_por_defecto_sigue_al_archivo():
     assert at.radio(key="modo::valle.json").value == "Minimizar"
     ejecutar(at)
     assert mejor_solucion(at).startswith("Mejor solución: x = 1")
+    assert mejor_solucion(at, PESTANA_HC) == "Mejor solución: x = 1 (valor 1)"
 
 
 def test_el_orden_de_la_pantalla_de_optimizacion():
@@ -2659,6 +2693,9 @@ def test_el_orden_de_la_pantalla_de_optimizacion():
         f"radio:modo::{OPT}",
         "subheader:Recomendación",
         "subheader:Experimento propuesto",
+        "subheader:Parámetros del Hill Climbing",
+        *(f"number_input:hc_{n}::{OPT}" for n in
+          ("max_laterales", "reinicios", "max_iteraciones", "paso_relativo")),
         "subheader:Parámetros del algoritmo genético",
         *(f"number_input:ga_{n}::{OPT}" for n in
           ("poblacion", "generaciones", "elitismo", "prob_cruce", "prob_mutacion", "semilla")),
@@ -2667,12 +2704,13 @@ def test_el_orden_de_la_pantalla_de_optimizacion():
     ]
 
 
-def test_el_sistema_experto_recomienda_el_genetico_y_propone_el_experimento_e5():
+def test_el_sistema_experto_recomienda_hc_y_el_genetico_y_propone_el_experimento_e5():
     at = abrir(OPT)
-    assert nombres_del_grupo(at, "Recomendados") == ["Genético"]
+    assert nombres_del_grupo(at, "Recomendados") == ["Hill Climbing", "Genético"]
     assert "Información detectada" in [s.value for s in at.subheader]
-    assert any("Genético en N corridas" in texto for texto in textos_markdown(at))
-    # Con un solo algoritmo no hay nada que marcar: el botón del experimento no se ofrece.
+    assert any("Hill Climbing contra genético en N corridas" in texto for texto in textos_markdown(at))
+    assert any("Algoritmo principal:** Hill Climbing" in texto for texto in textos_markdown(at))
+    # Las corridas del experimento se eligen abajo: el botón de marcar algoritmos no se ofrece.
     assert "Marcar los algoritmos del experimento" not in [b.label for b in at.button]
     assert [e.label for e in at.expander] == ["Reglas activadas"]
 
@@ -2680,13 +2718,12 @@ def test_el_sistema_experto_recomienda_el_genetico_y_propone_el_experimento_e5()
 def test_no_pregunta_h_ni_modo_en_busqueda_de_rutas():
     for archivo in ("grafo_costos.json", "laberinto_clase.json"):
         claves = {w.key for tipo in ("radio", "number_input") for w in at_get(abrir(archivo), tipo)}
-        assert not any(clave.startswith(("modo::", "ga_")) for clave in claves if clave), archivo
+        assert not any(clave.startswith(("modo::", "ga_", "hc_")) for clave in claves if clave), archivo
     # y el flujo de optimización no hace las preguntas de rutas
     at = abrir(OPT)
     claves = {w.key for tipo in ("radio", "number_input", "selectbox", "multiselect", "checkbox")
               for w in at_get(at, tipo) if w.key}
     assert not any(clave.startswith(tuple(f"{c}::" for c in CLAVES_DE_BUSQUEDA)) for clave in claves)
-    assert "Hill Climbing" not in "\n".join(textos_markdown(at))
 
 
 def at_get(at: AppTest, tipo: str):
@@ -2762,8 +2799,8 @@ def test_el_numero_de_corridas_define_la_pestana_y_las_filas():
     at = abrir(OPT)
     ajustar(at, OPT, corridas=3)
     ejecutar(at)
-    assert etiquetas_de_pestanas(at) == [PESTANA_GENETICO, "Comparativa (3 corridas)"]
-    assert len(tabla_de_corridas(at)) == 3
+    assert etiquetas_de_pestanas(at) == [PESTANA_HC, PESTANA_GENETICO, "Comparativa (3 corridas)"]
+    assert len(tabla_de_corridas(at)) == 3 and len(tabla_de_corridas_hc(at)) == 3
 
     minimo = abrir(OPT)
     assert minimo.number_input(key=f"ga_corridas::{OPT}").min == 2  # con una sola no hay comparación
@@ -2773,23 +2810,27 @@ def test_la_comparativa_de_corridas_muestra_el_resumen_y_las_condiciones():
     at = abrir(OPT)
     ejecutar(at)
     textos = texto_de(pestana(at, "Comparativa (10 corridas)"))
-    resumen = [t for t in textos if t.startswith("**Mejor valor:**")]
-    assert len(resumen) == 1
-    for etiqueta in ("Peor valor", "Media", "Desviación estándar"):
-        assert f"**{etiqueta}:**" in resumen[0]
+    resumen = tabla_con(at, "Algoritmo")
+    assert list(resumen["Algoritmo"]) == ["Hill Climbing", "Genético"]
+    for columna in ("Mejor valor", "Peor valor", "Media", "Desviación estándar", "Evaluaciones (media)"):
+        assert columna in resumen.columns
     assert any("- **Función objetivo:**" in t for t in textos)
     assert any("- **Semillas:** 42, 43" in t or "- **Semillas:** 42 a 51" in t for t in textos)
+    assert any("HC: reinicios:** 5" in t for t in textos)  # las condiciones del Hill Climbing
 
 
 def test_cambiar_un_parametro_oculta_el_resultado_viejo():
     at = abrir(OPT)
     ejecutar(at)
-    assert len(at.tabs) == 2
+    assert len(at.tabs) == 3
     ajustar(at, OPT, poblacion=30)
     assert len(at.tabs) == 0 and len(at.dataframe) == 0
     ejecutar(at)
     assert len(tabla_del_genetico(at)) == 121
     assert tabla_del_genetico(at)["Tamaño de población"].iloc[-1] == 30
+
+    ajustar_hc(at, OPT, reinicios=2)  # un parámetro del Hill Climbing también deja obsoleto el resultado
+    assert len(at.tabs) == 0 and len(at.dataframe) == 0
 
 
 def test_reiniciar_deja_la_optimizacion_con_los_valores_base():
@@ -2815,7 +2856,7 @@ def test_cambio_entre_archivos_no_arrastra_estado():
     at.radio(key=f"modo::{OPT}").set_value("Minimizar")
     at.run()
     ejecutar(at)
-    assert len(at.tabs) == 2
+    assert len(at.tabs) == 3
 
     elegir_archivo(at, PAISAJE)
     assert not at.exception and len(at.error) == 0
@@ -2839,7 +2880,7 @@ def test_de_busqueda_a_optimizacion_y_de_vuelta():
     elegir_archivo(at, OPT)
     assert not at.exception and len(at.error) == 0 and len(at.dataframe) == 0
     ejecutar(at)
-    assert etiquetas_de_pestanas(at)[0] == PESTANA_GENETICO
+    assert etiquetas_de_pestanas(at)[0] == PESTANA_HC
     elegir_archivo(at, "grafo_costos.json")
     assert not at.exception
     # Sin inicio ni objetivo (el estado de los widgets no se conserva): solo los avisos de elegir.
@@ -2872,9 +2913,11 @@ def test_funcion_que_nunca_se_evalua_no_es_un_error():
     ejecutar(at)
     assert not at.exception and len(at.error) == 0
     assert any("Ningún individuo se pudo evaluar" in w.value for w in at.warning)
+    assert any("Ningún estado se pudo evaluar" in w.value for w in at.warning)  # el Hill Climbing
     assert not any(e.value.startswith("Mejor solución") for e in at.success)
-    (resumen,) = [t for t in texto_de(pestana(at, PESTANA_GENETICO)) if t.startswith("**Mejor valor:**")]
-    assert "sin valor" in resumen
+    for algoritmo in (PESTANA_GENETICO, PESTANA_HC):
+        (resumen,) = [t for t in texto_de(pestana(at, algoritmo)) if t.startswith("**Mejor valor:**")]
+        assert "sin valor" in resumen
 
 
 def test_mejor_solucion_que_no_cumple_las_restricciones_se_avisa():
@@ -2894,19 +2937,34 @@ def test_un_genetico_que_falla_no_tumba_la_pantalla(monkeypatch):
     at = abrir(OPT)
     ejecutar(at)
     assert not at.exception
-    assert len(at.dataframe) == 0
-    assert any("No se pudo ejecutar" in e for e in errores_de(at))
+    assert any("No se pudo ejecutar el algoritmo genético" in e for e in errores_de(at))
+    assert len(tabla_del_hc(at)) > 1  # el Hill Climbing se muestra completo
+    # La comparativa también usa el genético (comparar_corridas llama a ejecutar_genetico).
+    assert any("No se pudieron comparar" in e for e in errores_de(at))
+
+
+def test_un_hill_climbing_que_falla_no_tumba_la_pantalla(monkeypatch):
+    def falla(*args, **kwargs):
+        raise RuntimeError("falla de prueba")
+
+    monkeypatch.setattr("integradora.optimizacion.hill_climbing.ejecutar_hill_climbing", falla)
+    at = abrir(OPT)
+    ejecutar(at)
+    assert not at.exception
+    assert any("No se pudo ejecutar el Hill Climbing" in e for e in errores_de(at))
+    assert len(tabla_del_genetico(at)) == 121  # el genético se muestra completo
 
 
 def test_una_comparativa_de_corridas_que_falla_no_oculta_la_corrida(monkeypatch):
     def falla(*args, **kwargs):
         raise RuntimeError("falla de prueba")
 
-    monkeypatch.setattr("integradora.optimizacion.genetico.comparar_corridas", falla)
+    monkeypatch.setattr("integradora.comparativa.optimizacion.comparar_hc_y_genetico", falla)
     at = abrir(OPT)
     ejecutar(at)
     assert not at.exception
-    assert len(tabla_del_genetico(at)) == 121  # la corrida individual se muestra completa
+    assert len(tabla_del_genetico(at)) == 121  # las corridas individuales se muestran completas
+    assert len(tabla_del_hc(at)) > 1
     assert any("No se pudieron comparar" in e for e in errores_de(at))
 
 
@@ -2915,12 +2973,13 @@ def test_una_grafica_que_falla_no_tumba_la_pantalla_de_optimizacion(monkeypatch)
         raise RuntimeError("falla de prueba")
 
     monkeypatch.setattr("integradora.visual.optimizacion.dibujar_convergencia", falla)
-    monkeypatch.setattr("integradora.visual.optimizacion.dibujar_corridas", falla)
+    monkeypatch.setattr("integradora.visual.optimizacion.dibujar_convergencia_hc", falla)
+    monkeypatch.setattr("integradora.visual.optimizacion.dibujar_comparacion_algoritmos", falla)
     at = abrir(OPT)
     ejecutar(at)
     assert not at.exception
-    assert any("No se pudo dibujar" in e for e in errores_de(at))
-    assert len(tabla_del_genetico(at)) == 121
+    assert len([e for e in errores_de(at) if "No se pudo dibujar" in e]) == 3
+    assert len(tabla_del_genetico(at)) == 121 and len(tabla_del_hc(at)) > 1
     assert encabezados_de(texto_de(pestana(at, PESTANA_GENETICO))) == EVIDENCIAS_GENETICO
 
 
@@ -2953,13 +3012,21 @@ def partes_de_la_conclusion(textos: list[str]) -> list[str]:
     return [m.group(1) for m in encontrados if m and m.group(1) in PARTES_DE_LA_CONCLUSION]
 
 
+def test_la_conclusion_reconoce_el_empate_en_el_paisaje():
+    at = abrir(PAISAJE)
+    ejecutar(at)
+    textos = texto_de(pestana(at, "Comparativa (10 corridas)"))
+    (favorecido,) = [t for t in textos if t.startswith("**Favorecido:**")]
+    assert "Empate en calidad" in favorecido and "Hill Climbing" in favorecido  # menos evaluaciones
+
+
 def test_la_comparativa_de_corridas_trae_la_conclusion_de_cinco_partes():
     at = abrir(OPT)
     ejecutar(at)
     textos = texto_de(pestana(at, "Comparativa (10 corridas)"))
     assert partes_de_la_conclusion(textos) == PARTES_DE_LA_CONCLUSION
     (favorecido,) = [t for t in textos if t.startswith("**Favorecido:**")]
-    assert "Ninguno" in favorecido and "solo el algoritmo genético" in favorecido
+    assert "Genético" in favorecido  # con esta función gana el genético: el HC no llega al óptimo exacto
     assert any(t.startswith("**Limitaciones:**") and "No se conoce el óptimo exacto" in t for t in textos)
 
 
@@ -2975,7 +3042,7 @@ def test_una_conclusion_de_corridas_que_falla_no_oculta_lo_demas(monkeypatch):
     def falla(*args, **kwargs):
         raise RuntimeError("falla de prueba")
 
-    monkeypatch.setattr("integradora.comparativa.optimizacion.conclusion_de_corridas", falla)
+    monkeypatch.setattr("integradora.comparativa.optimizacion.conclusion_hc_vs_genetico", falla)
     at = abrir(OPT)
     ejecutar(at)
     assert not at.exception

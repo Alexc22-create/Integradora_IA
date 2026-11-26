@@ -14,8 +14,8 @@ casos de prueba del manual (§10); los demás muestran otros formatos admitidos.
 | Laberinto con salida | `laberinto_con_salida.json` | Matriz de 0 (libre) y 1 (pared). Existe una ruta de (0, 0) a (4, 4). |
 | Laberinto sin salida | `laberinto_sin_salida.json` | El objetivo está aislado: todos los algoritmos terminan e informan que no hay ruta. |
 | Grafo con heurística para un destino | `heuristica_manual.json` | Trae `heuristica` solo para el destino C: Greedy y A* se habilitan únicamente hacia C. |
-| Optimización de un paisaje discreto | `optimizacion_paisaje.json` | Un valor por estado del dominio 0..10; el algoritmo genético busca el mejor. |
-| Optimización de una función | `optimizacion_funcion.json` | Función de dos variables con una restricción y parámetros del genético. |
+| Optimización de un paisaje discreto | `optimizacion_paisaje.json` | Un valor por estado del dominio 0..10; Hill Climbing (con reinicios) y el genético buscan el mejor. |
+| Optimización de una función | `optimizacion_funcion.json` | Función de dos variables con una restricción y parámetros del genético; los del Hill Climbing se ajustan en la pantalla. |
 | Archivo defectuoso o objetivo inexistente | `objetivo_inexistente.json` | El grafo es válido pero declara el objetivo `Z`, que no es un nodo: la app lo avisa y pide elegir uno de la lista; no ejecuta nada a ciegas. Los defectuosos están en la tabla de abajo. |
 
 ## JSON inválidos (la app debe explicar qué corregir, sin romperse)
@@ -37,4 +37,5 @@ casos de prueba del manual (§10); los demás muestran otros formatos admitidos.
 | `grafo_extendido.json` | Formato extendido (`"tipo": "grafo"`) con costos, heurística, posiciones, inicio y objetivo. |
 | `laberinto_clase.json` | Laberinto de 10 × 12 con inicio y objetivo. |
 | `laberinto_notas.json` | Laberinto de 4 × 4 sin inicio ni objetivo: la app propone las esquinas (superior izquierda e inferior derecha) y se pueden cambiar. |
+| `optimizacion_meseta.json` | Paisaje con una meseta y un óptimo local: el Hill Climbing sin reinicios se queda en 6; con laterales y reinicios llega al máximo 14. |
 | `laberinto_8_movimientos.json` | Laberinto con movimientos en 8 direcciones y costo diagonal propio. |

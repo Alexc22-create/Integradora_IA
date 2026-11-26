@@ -116,8 +116,8 @@ def test_menos_pasos_ponderado():
 
 def test_optimizacion():
     resultado = _inferir("optimizacion_funcion.json", None, "optimizar", "velocidad")
-    assert resultado.compatibles == ["Genético"]
-    assert resultado.recomendados == ["Genético"]
+    assert resultado.compatibles == ["Hill Climbing", "Genético"]
+    assert resultado.recomendados == ["Hill Climbing", "Genético"]
     assert resultado.excluidos == {} and resultado.advertencias == {}
     assert _ids(resultado) == ["R01"]
     assert resultado.hechos["experimento"] == "B"
@@ -262,7 +262,8 @@ def test_reglas_ids_orden_y_fases():
     assert [regla.id for regla in REGLAS if regla.fase == "derivar"] == ["R03", "R04"]
     for regla in REGLAS:
         assert regla.descripcion.strip() and regla.razon.strip(), regla.id
-    assert ALGORITMOS == ALGORITMOS_A + ALGORITMOS_B == (*CINCO, "Genético")
+    assert ALGORITMOS == ALGORITMOS_A + ALGORITMOS_B == (*CINCO, "Hill Climbing", "Genético")
+    assert ALGORITMOS_B == ("Hill Climbing", "Genético")
 
 
 def test_las_condiciones_no_lanzan_con_hechos_incompletos():
@@ -291,7 +292,8 @@ def test_el_efecto_no_comparte_su_diccionario_de_hechos():
 def test_describir_efecto():
     assert (
         describir_efecto(_regla("R01").efecto)
-        == "hechos: experimento = B; compatibles: Genético; recomendados: Genético"
+        == "hechos: experimento = B; compatibles: Hill Climbing, Genético; "
+        "recomendados: Hill Climbing, Genético"
     )
     assert describir_efecto(_regla("R03").efecto) == (
         "hechos: heurística disponible = sí, heurística corresponde al objetivo = sí, "
@@ -666,11 +668,11 @@ def test_como_modulo_imprime_el_documento_sin_avisos():
 # --- Paisaje discreto y la meta "evaluar la heurística" (manual §4.5 y §9) ------------------
 
 
-def test_un_paisaje_se_optimiza_con_el_genetico():
+def test_un_paisaje_se_optimiza_con_hill_climbing_y_el_genetico():
     hechos = analizar(cargar_ejemplo("optimizacion_paisaje.json").problema)
     resultado = inferir(hechos, "optimizar", "garantia")
     assert resultado.hechos["tipo"] == "paisaje" and resultado.hechos["experimento"] == "B"
-    assert resultado.compatibles == resultado.recomendados == ["Genético"]
+    assert resultado.compatibles == resultado.recomendados == ["Hill Climbing", "Genético"]
     assert resultado.excluidos == {} and resultado.advertencias == {}
     assert _ids(resultado) == ["R01"]
 

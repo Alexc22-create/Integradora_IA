@@ -35,6 +35,12 @@ def test_run_sh_existe_es_ejecutable_y_tiene_sintaxis_valida():
     assert re.search(r"pip install .*-r requirements\.txt", contenido)
 
 
+def test_run_sh_evita_el_correo_de_bienvenida_de_streamlit():
+    contenido = (RAIZ / "run.sh").read_text(encoding="utf-8")
+    assert "credentials.toml" in contenido and 'email = ""' in contenido
+    assert "STREAMLIT_BROWSER_GATHER_USAGE_STATS=false" in contenido
+
+
 def test_run_sh_se_puede_llamar_desde_otra_carpeta():
     contenido = (RAIZ / "run.sh").read_text(encoding="utf-8")
     assert 'cd "$(dirname "$0")"' in contenido
@@ -91,9 +97,10 @@ def test_el_readme_documenta_las_convenciones_que_sorprenden():
     assert "desempate" in texto and "a*" in texto  # f, luego h, luego el nombre
 
 
-def test_el_readme_dice_que_la_optimizacion_es_solo_el_genetico():
+def test_el_readme_dice_que_la_optimizacion_usa_hill_climbing_y_el_genetico():
     texto = README.read_text(encoding="utf-8")
-    assert "algoritmo genético" in texto and "Hill Climbing" in texto  # y que HC no está
+    assert "algoritmo genético" in texto and "Hill Climbing" in texto
+    assert "no está\nimplementado" not in texto and "reinicios" in texto
 
 
 def test_la_guia_nombra_solo_ejemplos_que_existen_y_cubre_los_del_manual():
@@ -154,3 +161,13 @@ def test_el_leeme_describe_el_laberinto_sin_extremos_como_lo_trata_la_app():
     (fila,) = [l for l in LEEME.read_text(encoding="utf-8").splitlines() if "laberinto_notas.json" in l]
     assert "la app los pregunta" not in fila
     assert "esquina" in fila
+
+
+def test_run_sh_avisa_que_instalar_tarda_y_se_recupera_de_un_venv_a_medias():
+    """Sin aviso, el ``pip install -q`` de la primera vez parece colgado y se cancela con Ctrl+C."""
+    contenido = (RAIZ / "run.sh").read_text(encoding="utf-8")
+    instalar = contenido.index("pip install")
+    aviso = contenido.rfind("echo", 0, instalar)
+    assert aviso != -1 and "tarda" in contenido[aviso:instalar]
+    # un .venv sin activate (creación interrumpida) se vuelve a crear en vez de fallar siempre
+    assert ".venv/bin/activate" in contenido.split("pip install")[0].split("python3 -m venv")[0]

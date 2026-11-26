@@ -8,7 +8,7 @@ los ejecuta mostrando su tabla de iteraciones y los compara.
 | Si el archivo es… | Algoritmos | Evidencias por algoritmo |
 |---|---|---|
 | Grafo, árbol o laberinto | BFS, DFS, UCS, Greedy, A* | gráfica, tabla de iteraciones, orden de búsqueda, ruta, resumen y condición de terminación; luego una comparación con conclusión |
-| Función o paisaje discreto | Algoritmo genético | gráfica, tabla de generaciones, secuencia de mejores soluciones, mejor solución, resumen y condición de terminación; luego N corridas comparadas |
+| Función o paisaje discreto | Hill Climbing y algoritmo genético | gráfica, tabla de iteraciones o generaciones, secuencia de mejores soluciones, mejor solución, resumen y condición de terminación; luego N corridas de ambos comparadas |
 
 ## Inicio rápido
 
@@ -97,7 +97,7 @@ pregunta la dirección.
 }
 ```
 
-**Función de optimización** (`max` o `min`; restricciones y parámetros del genético opcionales):
+**Función de optimización** (`max` o `min`; restricciones y parámetros del genético opcionales; el Hill Climbing se configura en la pantalla):
 
 ```json
 {
@@ -131,7 +131,7 @@ un error de sintaxis, el nodo o la celda si es de contenido).
 app.py                      pantalla de Streamlit; solo orquesta
 integradora/datos           cargador y validador de JSON, modelos de problema
 integradora/busqueda        espacio (grafo o laberinto) y los cinco algoritmos
-integradora/optimizacion    expresiones seguras y algoritmo genético
+integradora/optimizacion    expresiones seguras, Hill Climbing y algoritmo genético
 integradora/experto         hechos, reglas IF–THEN, motor, experimentos y exportación
 integradora/comparativa     tabla comparativa y conclusión automática
 integradora/visual          gráficas (grafo, laberinto, paso a paso, optimización)
@@ -174,9 +174,17 @@ python -m integradora.experto.exportar reglas.md   # sin argumento, la imprime
 
 ## Alcance de la optimización
 
-La optimización se resuelve con el **algoritmo genético**. Hill Climbing no está
-implementado: el equipo decidió dejarlo fuera del alcance (el módulo anterior sigue en el
-historial de git).
+La optimización (función o paisaje discreto) se resuelve con dos algoritmos que se
+comparan:
+
+- **Hill Climbing** de ascenso por la pendiente más pronunciada, con movimientos laterales
+  limitados (`max_laterales`), reinicios aleatorios (`reinicios`) y tope de iteraciones
+  (`max_iteraciones`). En funciones, el paso es `paso_relativo` por el rango de cada variable.
+  Las restricciones se manejan por penalización. Siempre usa la misma semilla que el genético.
+- **Algoritmo genético** (extra del manual).
+
+Límite conocido: el Hill Climbing no se aplica a grafos ni laberintos (ahí se usan BFS, DFS,
+UCS, Greedy y A*).
 
 ## Pruebas
 

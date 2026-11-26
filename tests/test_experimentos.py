@@ -55,12 +55,12 @@ def test_catalogo_tiene_al_menos_tres():
         _revisar_forma(experimento)
 
 
-def test_el_catalogo_no_incluye_hill_climbing():
-    # El equipo descartó Hill Climbing: en optimización solo queda el genético.
+def test_hill_climbing_solo_aparece_en_el_experimento_de_optimizacion():
+    # El manual pide Hill Climbing para optimización; los experimentos de rutas no lo usan.
     for experimento in CATALOGO_EXPERIMENTOS:
         todo = " ".join([experimento.titulo, experimento.pregunta, experimento.hipotesis,
                          experimento.principal, *experimento.contrastes, *experimento.alternativas])
-        assert "Hill" not in todo, experimento.id
+        assert ("Hill" in todo) == (experimento.id == "E5"), experimento.id
 
 
 # --- un caso por experimento ---------------------------------------------------------------
@@ -111,9 +111,9 @@ def test_e4_greedy_vs_astar():
 
 
 @pytest.mark.parametrize("ejemplo", ["optimizacion_funcion.json", "optimizacion_paisaje.json"])
-def test_e5_genetico_en_n_corridas(ejemplo):
+def test_e5_hill_climbing_contra_genetico_en_n_corridas(ejemplo):
     e = _proponer(ejemplo, None, "optimizar")
-    assert e.id == "E5" and e.principal == "Genético" and e.contrastes == ()
+    assert e.id == "E5" and e.principal == "Hill Climbing" and e.contrastes == ("Genético",)
     assert "R01" in e.reglas and e.descartados == {} and e.datos_requeridos == ()
     assert any("corridas" in condicion for condicion in e.condiciones)
     assert any("desviación" in metrica for metrica in e.metricas)
@@ -220,6 +220,6 @@ def test_exportar_incluye_experimentos():
     for experimento in CATALOGO_EXPERIMENTOS:
         assert experimento.titulo in documento and f"**{experimento.id}**" in documento
         assert experimento.pregunta in documento
-    assert "Hill" not in documento
+    assert "Hill Climbing" in documento  # el E5 y la regla R01
     # Las reglas siguen en el documento.
     assert "| R16 |" in documento and "| R01 |" in documento
