@@ -1,7 +1,6 @@
-"""Gráficas del algoritmo genético: su convergencia, la función que optimiza y varias corridas.
+"""Gráficas de la optimización: Hill Climbing, algoritmo genético y su comparación.
 
-``dibujar_convergencia`` muestra el mejor valor y el promedio de cada generación.
-``dibujar_corridas`` muestra el mejor valor de cada corrida de ``comparar_corridas``.
+``dibujar_convergencia`` muestra el mejor valor y el promedio de cada generación del genético.
 Para el Hill Climbing: ``dibujar_convergencia_hc`` (valor por paso), ``dibujar_trayectoria_hc``
 (los estados que recorrió sobre la función) y ``dibujar_comparacion_algoritmos`` (cada corrida
 contra la del genético con la misma semilla).
@@ -94,41 +93,6 @@ def dibujar_funcion(
     if len(nombres) == 1:
         return _figura_de_una_variable(problema, resultado, funcion)
     return _figura_de_dos_variables(problema, resultado, funcion)
-
-
-def dibujar_corridas(tabla: pd.DataFrame, resumen: Mapping[str, float]) -> Figure:
-    """El mejor valor de cada corrida (una barra por semilla) y su media.
-
-    ``tabla`` y ``resumen`` son lo que devuelve ``comparar_corridas``. Una corrida sin valor
-    no tiene barra; si ninguna lo tiene, la figura lo dice. Con más de ``MAX_ETIQUETAS_CORRIDAS``
-    corridas solo se rotulan algunas semillas, para que no se encimen.
-    """
-    valores = [float(valor) for valor in tabla["Mejor fitness"]]
-    if not any(math.isfinite(valor) for valor in valores):
-        return _figura_con_aviso(SIN_EVALUAR)
-    semillas = [str(semilla) for semilla in tabla["Semilla"]]
-    posiciones = list(range(len(valores)))
-    fig, eje = _figura_con_ejes()
-    visibles = [(x, valor) for x, valor in zip(posiciones, valores) if math.isfinite(valor)]
-    eje.bar(
-        [x for x, _ in visibles], [valor for _, valor in visibles],
-        color=COLOR_PROMEDIO, edgecolor=COLOR_BORDE, linewidth=0.6, label="Mejor valor de la corrida",
-    )
-    media = resumen.get("media", math.nan)
-    if math.isfinite(media):
-        eje.plot(
-            [-0.5, len(valores) - 0.5], [media, media], color=COLOR_MEJOR, linewidth=2.0,
-            linestyle="--", label=texto_seguro(f"Media ({media:g})"),
-        )
-    salto = max(1, math.ceil(len(valores) / MAX_ETIQUETAS_CORRIDAS))
-    eje.set_xticks(posiciones[::salto], semillas[::salto])
-    eje.set_xlim(-0.5, len(valores) - 0.5)
-    eje.set_xlabel(texto_seguro("Semilla"))
-    eje.set_ylabel(texto_seguro("Valor de la función"))
-    eje.set_title(texto_seguro("Mejor valor en cada corrida"), fontsize=11)
-    eje.grid(True, axis="y", alpha=0.3)
-    eje.legend(loc="best", fontsize=9)
-    return fig
 
 
 # ---------------------------------------------------------------------------
@@ -499,3 +463,4 @@ def _figura_con_aviso(texto: str) -> Figure:
     eje.axis("off")
     eje.text(0.5, 0.5, texto_seguro(texto), ha="center", va="center", fontsize=11, wrap=True)
     return fig
+

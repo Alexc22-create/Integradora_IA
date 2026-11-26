@@ -15,7 +15,6 @@ import pytest
 from integradora.datos.cargador import cargar_archivo
 from integradora.datos.modelos import ProblemaGrafo, ProblemaLaberinto, ProblemaPaisaje
 from tests.test_app import (
-    OPT,
     elegir_archivo,
     elegir_nodos,
     elegir_todos,

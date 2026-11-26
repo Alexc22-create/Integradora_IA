@@ -168,6 +168,8 @@ python -m integradora.experto.exportar reglas.md   # sin argumento, la imprime
   todas las celdas tienen la misma `f`.
 - **Heurística.** Un archivo declara `h(n)` para un solo objetivo; Greedy y A* solo se ofrecen
   hacia ese objetivo.
+- **Vista previa.** Al elegir un grafo, un árbol o un laberinto, la app lo dibuja enseguida, antes
+  de ejecutar nada, y marca el inicio y el objetivo conforme los eliges.
 - **Paso a paso.** Bajo cada gráfica de búsqueda, el interruptor *Ver paso a paso* muestra el
   estado después de cada iteración: nodo actual (morado), frontera (amarillo) y explorado
   (verde).

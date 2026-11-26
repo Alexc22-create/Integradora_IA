@@ -4,7 +4,6 @@ import re
 import subprocess
 from pathlib import Path
 
-import pytest
 
 from integradora.datos.cargador import cargar_texto, listar_ejemplos
 from integradora.datos.modelos import (

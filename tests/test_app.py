@@ -1233,10 +1233,38 @@ def test_una_grafica_que_falla_no_tumba_la_pantalla(monkeypatch):
     assert not at.exception
     assert len(tablas_de_pasos(at)) == 3  # las tablas se muestran igual
     assert RUTA_A_H in [exito.value for exito in at.success]
-    assert len(at.error) == 3  # una por algoritmo
-    assert all("gráfica" in error.value for error in at.error)
+    assert len(at.error) == 4  # la vista previa y una por algoritmo
+    assert "vista previa" in at.error[0].value
+    assert all("gráfica" in error.value for error in at.error[1:])
     # Solo queda la gráfica de desempeño de la comparación, que no usa ``dibujar_grafo``.
     assert len(at.get("image")) == 1
+
+
+def test_al_elegir_un_grafo_se_ve_su_vista_previa_sin_ejecutar_nada():
+    for archivo in ("grafo_lista.json", "grafo_costos.json", "arbol_dirigido.json", "grafo_extendido.json"):
+        at = nueva_app()
+        elegir_archivo(at, archivo)
+        assert not at.exception, archivo
+        assert len(at.get("image")) == 1, archivo  # el dibujo del grafo, antes de ejecutar
+        assert len(at.dataframe) == 0 and len(at.tabs) == 0, archivo
+
+
+def test_la_vista_previa_del_grafo_marca_el_inicio_y_el_objetivo_elegidos(monkeypatch):
+    from integradora.visual import grafo as modulo_grafo
+
+    argumentos: list = []
+    original = modulo_grafo.dibujar_grafo
+
+    def envoltura(problema, resultado=None, inicio=None, objetivo=None, paso=None):
+        argumentos.append((resultado, inicio, objetivo))
+        return original(problema, resultado, inicio, objetivo, paso)
+
+    monkeypatch.setattr(modulo_grafo, "dibujar_grafo", envoltura)
+    at = nueva_app()
+    elegir_archivo(at, "grafo_lista.json")
+    elegir_nodos(at, "grafo_lista.json", "A", "H")
+    assert not at.exception and len(at.get("image")) == 1
+    assert argumentos[-1] == (None, "A", "H")  # sin resultado: solo el grafo y sus extremos
 
 
 def test_una_vista_previa_que_falla_no_tumba_la_pantalla(monkeypatch):
@@ -1304,7 +1332,7 @@ def test_nombres_hostiles_se_muestran_literales_de_punta_a_punta():
     assert len(at.error) == 0  # ni errores de carga ni "no se pudo dibujar"
     assert len(tablas_de_pasos(at)) == 3
     assert etiquetas_de_pestanas(at)[-1] == PESTANA_COMPARATIVA  # su texto también se revisa abajo
-    assert len(at.get("image")) == 3 + 1  # una por algoritmo y la de desempeño de la comparación
+    assert len(at.get("image")) == 1 + 3 + 1  # vista previa, una por algoritmo y la de desempeño
     assert r"Ruta: \$\\foo\$ → \*\*x\*\* → \_a\_ → \[a\](http\://x)" in [
         exito.value for exito in at.success
     ]
@@ -3092,7 +3120,7 @@ def test_el_paso_a_paso_arranca_apagado_y_la_gráfica_es_la_completa(monkeypatch
     assert all(t.value is False for t in at.toggle)
     assert len(at.slider) == 0
     assert llamadas and pasos_pedidos(llamadas) == []
-    assert len(at.get("image")) == 4  # una gráfica por algoritmo y la de la comparación
+    assert len(at.get("image")) == 5  # vista previa, una gráfica por algoritmo y la de la comparación
 
 
 def test_slider_en_app(monkeypatch):
@@ -3115,7 +3143,7 @@ def test_slider_en_app(monkeypatch):
     slider.set_value(3).run()
     assert not at.exception
     assert pasos_pedidos(llamadas) == [3]  # solo la gráfica de BFS cambia; las otras siguen completas
-    assert len(at.get("image")) == 4
+    assert len(at.get("image")) == 5
 
     llamadas.clear()
     at.toggle(key=f"ver_paso::{archivo}::BFS").set_value(False).run()

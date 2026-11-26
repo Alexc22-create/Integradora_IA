@@ -27,6 +27,9 @@ los algoritmos recomendados (o marca todos) y pulsa **Ejecutar**.
 | 9 | `objetivo_inexistente.json` | Objetivo que no es un nodo | Aviso «el nodo objetivo … no existe en el grafo; elige uno de la lista»; no ejecuta nada a ciegas |
 | 10 | `invalido_sintaxis.json` y los demás `invalido_*.json` | Archivo defectuoso | Un error en español que dice qué corregir (línea y columna, nodo, fila o valor) |
 
+**Vista previa:** al elegir un grafo o laberinto se dibuja solo, antes de ejecutar; si el dibujo no
+sale, la app lo avisa y sigue funcionando.
+
 **Paso a paso** (en cualquiera de las filas 1–6): bajo la gráfica de un algoritmo, enciende
 *Ver paso a paso* y mueve el slider. Morado = nodo actual, amarillo = frontera, verde =
 explorado. Apágalo para volver al resultado completo con la ruta.

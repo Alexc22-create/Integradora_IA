@@ -32,7 +32,7 @@ from integradora.datos.modelos import (
 from integradora.datos.validador import (
     MAX_BYTES,
     MAX_ESTADOS,
-    Formato,  # se reexporta con detectar_formato: su ruta de importación histórica
+    Formato,  # noqa: F401  se reexporta con detectar_formato: su ruta de importación histórica
     crear_advertencia,
     crear_error,
     describir_tipo,

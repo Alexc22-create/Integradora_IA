@@ -109,7 +109,6 @@ from integradora.experto.motor import PRIORIDADES, ResultadoInferencia, inferir
 from integradora.optimizacion.genetico import (
     ResultadoGenetico,
     cambios_del_mejor,
-    comparar_corridas,
     condicion_de_terminacion_genetico,
     ejecutar_genetico,
     evaluaciones_esperadas,
@@ -135,7 +134,6 @@ from integradora.visual.optimizacion import (
     dibujar_comparacion_algoritmos,
     dibujar_convergencia,
     dibujar_convergencia_hc,
-    dibujar_corridas,
     dibujar_funcion,
     dibujar_trayectoria_hc,
 )
@@ -657,10 +655,19 @@ def elegir_extremos(archivo: str, problema: ProblemaDeBusqueda) -> tuple[Extremo
     return elegir_celdas(archivo, problema)
 
 
-def mostrar_vista_previa(problema: ProblemaLaberinto, inicio: Extremo, objetivo: Extremo) -> None:
-    """El laberinto sin resultados, con el inicio y el objetivo elegidos."""
-    with aislar_fallos("dibujar la vista previa del laberinto"):
-        st.pyplot(dibujar_laberinto(problema, None, inicio, objetivo))
+def mostrar_vista_previa(
+    problema: ProblemaDeBusqueda, inicio: Extremo, objetivo: Extremo
+) -> None:
+    """El grafo o el laberinto sin resultados, con el inicio y el objetivo elegidos.
+
+    Aparece en cuanto se elige el archivo, antes de ejecutar nada.
+    """
+    if isinstance(problema, ProblemaGrafo):
+        with aislar_fallos("dibujar la vista previa del grafo"):
+            st.pyplot(dibujar_grafo(problema, None, inicio, objetivo))
+    else:
+        with aislar_fallos("dibujar la vista previa del laberinto"):
+            st.pyplot(dibujar_laberinto(problema, None, inicio, objetivo))
 
 
 def tiene_costos_negativos(problema: ProblemaDeBusqueda) -> bool:
@@ -1753,16 +1760,6 @@ def mostrar_genetico(
             mostrar()
 
 
-def texto_del_resumen_de_corridas(resumen: dict[str, float]) -> str:
-    """``**Mejor valor:** 10 · **Peor valor:** ...``: el resumen de ``comparar_corridas``."""
-    return (
-        f"**Mejor valor:** {_texto_de_valor(resumen['mejor'])} · "
-        f"**Peor valor:** {_texto_de_valor(resumen['peor'])} · "
-        f"**Media:** {_texto_de_valor(resumen['media'])} · "
-        f"**Desviación estándar:** {_texto_de_valor(resumen['desviacion'])}"
-    )
-
-
 def mostrar_comparativa_de_optimizacion(
     problema: ProblemaOptimizacion | ProblemaPaisaje,
     comparacion: ComparacionOptimizacion | None,
@@ -1859,8 +1856,7 @@ def pantalla_de_busqueda(archivo: str, problema: ProblemaDeBusqueda) -> None:
     problema, ajustes = elegir_ajustes(archivo, problema)
     espacio = crear_espacio(problema)
     inicio, objetivo = elegir_extremos(archivo, problema)
-    if isinstance(problema, ProblemaLaberinto):
-        mostrar_vista_previa(problema, inicio, objetivo)
+    mostrar_vista_previa(problema, inicio, objetivo)
     inferencia, respuestas = consultar_experto(archivo, problema, objetivo)
     opciones = opciones_de_algoritmos(espacio, objetivo, tiene_costos_negativos(problema))
     opciones, por_defecto = algoritmos_ofrecidos(opciones, inferencia)
@@ -1925,3 +1921,4 @@ def main() -> None:
 
 
 main()
+
